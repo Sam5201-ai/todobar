@@ -1356,8 +1356,8 @@ export function ClotheslineView() {
   const [expanded, setExpanded] = useState(true)
   const [ready, setReady] = useState(false)
   const [restoring, setRestoring] = useState(true) // 恢复期跳过入场动画 / 自动滚入视野。
-  const [monitorFallback, setMonitorFallback] = useState(false)
-  const [recoveredFromBackup, setRecoveredFromBackup] = useState(false)
+  // ★2026-11-29：原 monitorFallback / recoveredFromBackup 仅供「恢复提示常驻 toast」使用，
+  //   该 toast 在收起态被裁切成黑底浮窗，已移除；同等信息保留在设置页与恢复日志中。
   // ＋ 菜单（原型 .add-sheet）。清风冻结改为「仅悬停单卡时局部冻结」（CSS :hover），
   // 不再整窗 pointerEnter 全暂停——否则绳窗横贯桌面、鼠标常驻其内，清风永远停着（问题5）。
   const [addSheetOpen, setAddSheetOpen] = useState(false)
@@ -1875,8 +1875,6 @@ export function ClotheslineView() {
             ? !state.session.collapsed
             : false
         setExpanded(initExpanded)
-        setMonitorFallback(state.monitor_fallback)
-        setRecoveredFromBackup(state.recovered_from_backup)
         scrollXRef.current = state.session.scroll_x
         setScrollX(state.session.scroll_x)
         sessionRef.current = state.session
@@ -5603,13 +5601,13 @@ export function ClotheslineView() {
         )
       })() : null}
 
-      {/* 恢复提示 / 排序失败提示：仅一次，不阻断 */}
-      {((monitorFallback || recoveredFromBackup) && !restoring) || reorderFailed ? (
-        <div className="cl-toast" role="status">
-          {reorderFailed ? t('clothesline.toast.reorderCancelled') : ''}
-          {recoveredFromBackup ? t('clothesline.toast.restoredBackup') : ''}
-          {monitorFallback ? t('clothesline.toast.monitorFallback') : ''}
-        </div>
+      {/* ★2026-11-29：移除恢复提示常驻 toast。monitorFallback / recoveredFromBackup
+          从 session 读回后永不清零，收起态窗口只有拉手宽度，面板居中的黑底 toast
+          被裁切后只剩「，晾衣绳已」贴在拉手下方，被用户当成异常浮窗。
+          同等信息在晾衣绳设置页「显示屏幕」仍可见，绳窗侧不再重复提示。
+          排序失败提示保留（2.6s 自动消失）。 */}
+      {reorderFailed ? (
+        <div className="cl-toast" role="status">{t('clothesline.toast.reorderCancelled')}</div>
       ) : null}
       {undoCard ? (
         <div className="cl-toast cl-toast-action" role="status">
