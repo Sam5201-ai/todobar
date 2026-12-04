@@ -5705,8 +5705,8 @@ function SheetDatePicker({
     }
   }, [open])
 
-  // 42 格月历(周一起始,与原生日历一致),前后用相邻月份补齐
-  const firstDow = (new Date(view.y, view.m, 1).getDay() + 6) % 7 // 周一=0
+  // 42 格月历(周日起始,与表头 WEEKDAY_SHORT_KEYS 日→六一致),前后用相邻月份补齐
+  const firstDow = new Date(view.y, view.m, 1).getDay() // 周日=0
   const cells: Date[] = []
   for (let i = 0; i < 42; i++) {
     cells.push(new Date(view.y, view.m, 1 - firstDow + i))
@@ -5826,8 +5826,8 @@ function RangeDateSheet({
       return { y: d.getFullYear(), m: d.getMonth() }
     })
   }
-  // 42 格月历（周一起始），前后用相邻月份补齐——与 SheetDatePicker 同款布局
-  const firstDow = (new Date(view.y, view.m, 1).getDay() + 6) % 7
+  // 42 格月历（周日起始），前后用相邻月份补齐——与表头 WEEKDAY_SHORT_KEYS 一致
+  const firstDow = new Date(view.y, view.m, 1).getDay() // 周日=0
   const cells: Date[] = []
   for (let i = 0; i < 42; i += 1) cells.push(new Date(view.y, view.m, 1 - firstDow + i))
 
@@ -6019,8 +6019,8 @@ function SheetDateTimePicker({
     })
   }, [open])
 
-  // 42 格月历(周一起始,与原生日历一致),前后用相邻月份补齐
-  const firstDow = (new Date(view.y, view.m, 1).getDay() + 6) % 7 // 周一=0
+  // 42 格月历(周日起始,与表头 WEEKDAY_SHORT_KEYS 日→六一致),前后用相邻月份补齐
+  const firstDow = new Date(view.y, view.m, 1).getDay() // 周日=0
   const cells: Date[] = []
   for (let i = 0; i < 42; i++) {
     cells.push(new Date(view.y, view.m, 1 - firstDow + i))
