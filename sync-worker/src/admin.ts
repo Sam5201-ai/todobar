@@ -146,6 +146,62 @@ export async function listUsers(
   return { rows: listRes.results ?? [], total: Number(countRes?.n ?? 0) }
 }
 
+/** 按 user id 查单个用户的完整档案,供客服后台「查看用户信息」弹窗使用。
+ *  字段口径与 listUsers 一致(设备数/待办数/节日数用子查询,状态由 activated/disabled/trial 推导)。 */
+export async function getUserDetailById(
+  db: D1Database,
+  userId: string,
+): Promise<{
+  id: string
+  email: string
+  nickname: string | null
+  avatar: string | null
+  created_at: string
+  activated: number
+  activated_at: string | null
+  trial_ends_at: string | null
+  disabled: number
+  devices: number
+  last_seen_at: string | null
+  tasks: number
+  birthdays: number
+  status: UserStatus
+} | null> {
+  const row = await db
+    .prepare(
+      `SELECT u.id, u.email, u.nickname, u.avatar, u.created_at, u.activated, u.activated_at,
+              u.trial_ends_at, u.disabled,
+              (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS devices,
+              (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS last_seen_at,
+              (SELECT COUNT(*) FROM tasks t WHERE t.user_id = u.id AND t.deleted_at IS NULL) AS tasks,
+              (SELECT COUNT(*) FROM birthdays b WHERE b.user_id = u.id AND b.deleted_at IS NULL) AS birthdays
+       FROM users u WHERE u.id = ?`,
+    )
+    .bind(userId)
+    .first<{
+      id: string
+      email: string
+      nickname: string | null
+      avatar: string | null
+      created_at: string
+      activated: number
+      activated_at: string | null
+      trial_ends_at: string | null
+      disabled: number
+      devices: number
+      last_seen_at: string | null
+      tasks: number
+      birthdays: number
+    }>()
+  if (!row) return null
+  let status: UserStatus
+  if (row.disabled) status = 'blacklist'
+  else if (row.activated) status = 'member'
+  else if (row.trial_ends_at && row.trial_ends_at > new Date().toISOString()) status = 'trial'
+  else status = 'churned'
+  return { ...row, status }
+}
+
 /** 拉黑/解除拉黑:返回受影响行数。调用方负责删除该用户会话。 */
 export async function setUserDisabled(
   db: D1Database,

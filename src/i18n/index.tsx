@@ -76,25 +76,44 @@ export function initI18n(): void {
   initialized = true
 
   const local = readLocal()
-  if (local && isLocale(local.locale) && isRegion(local.region)) {
+  const validLocal = !!(local && isLocale(local.locale) && isRegion(local.region))
+  // 是否处于「推断态」:localStorage 缺失/损坏时用本地信息推断的首帧值。
+  // ⚠️ 推断值绝不能在此刻 writeLocal —— 否则会①把推断出的地区写进磁盘覆盖用户
+  // 上次显式选择,②让下方磁盘回灌守卫 readLocal() 命中而永不生效(2026-12-11 根因)。
+  let inferred: I18nState | null = null
+  if (validLocal && local) {
     state = { locale: local.locale, region: local.region }
   } else {
     const detected = detectLocale()
-    state = { locale: detected, region: detectRegion(detected) }
-    writeLocal(state)
+    inferred = { locale: detected, region: detectRegion(detected) }
+    state = inferred
+    // 刻意不落盘:磁盘里可能有用户上次显式选择的地区,留给下面的回灌恢复。
   }
   applyLocaleSideEffects()
 
-  // 磁盘回灌:仅当 localStorage 缺失(重装/清缓存)时由磁盘接管,与 sidebar 设置同策略。
-  if (!local) {
+  // 磁盘回灌:localStorage 缺失/损坏(新窗口/清缓存)时,用磁盘持久化的用户选择接管。
+  // 守卫只认「回灌期间用户/其它窗口主动改过」——即 localStorage 出现了推断态之外的值;
+  // 若仍是本次推断值(或仍为空),磁盘值应覆盖它。
+  if (!validLocal) {
     void readDisk().then((disk) => {
-      if (!disk) return
-      if (readLocal()) return // 回灌期间用户/其他窗口已写入 localStorage,磁盘让位
-      if (isLocale(disk.locale) && isRegion(disk.region)) {
+      const cur = readLocal()
+      const curIsInferred = !!(
+        inferred &&
+        cur &&
+        cur.locale === inferred.locale &&
+        cur.region === inferred.region
+      )
+      // 回灌期间用户/其它窗口已主动改成非推断值 → 磁盘让位,不覆盖。
+      if (cur && !curIsInferred) return
+      if (disk && isLocale(disk.locale) && isRegion(disk.region)) {
+        // 磁盘里是用户上次显式选择 → 覆盖推断值(这才是持久化的意义)。
         state = { locale: disk.locale, region: disk.region }
         writeLocal(state)
         applyLocaleSideEffects()
         emitChange()
+      } else if (inferred && (!cur || curIsInferred)) {
+        // 磁盘也空(全新安装):固化推断值,给 localStorage 一个初值供跨窗口同步。
+        writeLocal(inferred)
       }
     })
   }

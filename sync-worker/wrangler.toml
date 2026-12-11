@@ -24,6 +24,14 @@ SITE_SHARECODE = "OJGGE54GTT"
 # RESEND_API_KEY = "re_xxx"
 # RESEND_FROM = "TickTask <noreply@your-domain.com>"
 
+# Dodo Payments(海外用户支付):四项全部用 secret 注入,测试/正式切换只需重放 put,无需改代码。
+#   DODO_API_KEY         测试 dodo_test_... / 正式 dodo_live_...
+#   DODO_PRODUCT_ID      测试 pdt_0NtkqgjwSUwEr4A2P8yGI / 正式 pdt_0NtkikRzhWuTlaPmF3iTo
+#   DODO_WEBHOOK_SECRET  Dodo 后台 endpoint 的 whsec_...
+#   DODO_CODE_BATCH      测试 DODO-TEST-2026 / 正式 DODO-LIFETIME-2026
+# 可选(非敏感):DODO_RETURN_URL 支付回跳页、DODO_API_BASE 覆盖 API 域。
+# 注入命令见 scripts/setup-dodo.mjs。本地 dev 用 .dev.vars(已 gitignore)。
+
 [[d1_databases]]
 binding = "DB"
 database_name = "todobar"

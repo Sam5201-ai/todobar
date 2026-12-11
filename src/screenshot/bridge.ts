@@ -178,6 +178,7 @@ export async function finishOverlay(): Promise<void> {
  */
 export async function startCapture(mode: string): Promise<void> {
   try {
+    await shotLog(`[DIAG] frontend startCapture mode=${mode} t=${Date.now()}`);
     const cap = await captureScreen();
     await shotLog(
       `capture ok ${cap.width}x${cap.height}@(${cap.left},${cap.top}) scale=${cap.scale} path=${cap.path}`,

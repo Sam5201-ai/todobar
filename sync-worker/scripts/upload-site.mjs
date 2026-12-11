@@ -77,6 +77,7 @@ const FILES = [
   ['logo.png', 'logo.png', 'assets'],
   ['wallpaper.jpg', 'wallpaper.jpg', 'assets'],
   ['admin/index.html', 'admin/index.html', 'pages'],
+  ['m/index.html', 'm/index.html', 'pages'],
   ['assets/site.css', 'assets/site.css', 'assets'],
   // 下载站多语言:运行时引擎 + 字典(8 个)
   ['assets/site-i18n.js', 'assets/site-i18n.js', 'assets'],

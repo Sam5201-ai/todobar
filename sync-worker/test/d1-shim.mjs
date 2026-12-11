@@ -38,7 +38,7 @@ export async function makeD1() {
         },
         async run() {
           const r = stmt.run(...bound)
-          return { success: true, meta: { changes: r.changes ?? 0 } }
+          return { success: true, meta: { changes: r.changes ?? 0, last_insert_rowid: r.lastInsertRowid ?? 0 } }
         },
         async first() {
           const row = stmt.get(...bound)

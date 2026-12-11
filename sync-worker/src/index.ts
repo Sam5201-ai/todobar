@@ -54,6 +54,7 @@ import {
   deleteAdminSession,
   deleteSessionsOfUser,
   getAdminSession,
+  getUserDetailById,
   insertEvents,
   issueActivationCodes,
   linkIdentity,
@@ -71,6 +72,31 @@ import {
   type UserStatus,
 } from './admin'
 import { cached, invalidate } from './admin-cache'
+import {
+  isChatImageUrl,
+  appendMessage,
+  appendUserMessage,
+  ensureSession,
+  getChatSessionMeta,
+  isValidSessionId,
+  lastAgentAtOf,
+  listChatSessions,
+  markAgentRead,
+  markUserRead,
+  pollMessages,
+  putChatImage,
+  sendChatNotifyEmail,
+  sessionExists,
+  sessionIdOf,
+  unreadOf,
+} from './chat'
+import {
+  createCheckout,
+  getOrderStatus,
+  handleSucceeded,
+  parseSucceededEvent,
+  verifyWebhook,
+} from './dodo'
 
 export type WorkerEnv = {
   DB: D1Database
@@ -90,28 +116,35 @@ export type WorkerEnv = {
   SITE_SHARECODE?: string
   /** 下载站静态内容的自有对象存储。迁移后非 /api/ 请求直接读此桶,不再回源平台域。 */
   SITE: R2Bucket
+  /** Dodo Payments(海外用户支付):密钥类用 wrangler secret put 注入,绝不入库。 */
+  DODO_API_KEY?: string
+  DODO_PRODUCT_ID?: string
+  DODO_WEBHOOK_SECRET?: string
+  /** 发码批次(非敏感,vars)。测试 DODO-TEST-2026 / 正式 DODO-LIFETIME-2026。 */
+  DODO_CODE_BATCH?: string
+  DODO_API_BASE?: string
+  DODO_RETURN_URL?: string
+  /** 在线客服新消息通知收件人(可选,默认发到管理员邮箱)。 */
+  CHAT_NOTIFY_EMAIL?: string
 }
 
 // 静态内容来源开关:默认走自有 R2(根治平台分享码 403)。
 // 若新链路异常,改成 false 重新部署即可一键回退到旧的「回源平台域 + 注入 sharecode」。
 const USE_R2_STATIC = true
 
-// 每个 DB(生产环境即单个 D1 实例)只跑一次建表/补列。用 await 而非
-// ctx.waitUntil 的异步调度,确保首个请求在表结构就绪后再执行 upsert,
-// 避免冷启动时因表缺列直接 422。按 DB 对象缓存,避免多库(本地测试)串台。
-// applySchema 返回失败清单,health 接口据此暴露诊断信息。
-const schemaReadyByDb = new WeakMap<D1Database, Promise<string[]>>()
-function ensureSchema(env: WorkerEnv): Promise<string[]> {
-  let p = schemaReadyByDb.get(env.DB)
-  if (!p) {
-    p = applySchema(env.DB).catch((e) => {
-      schemaReadyByDb.delete(env.DB)
-      console.error('applySchema failed:', e)
-      throw e
-    })
-    schemaReadyByDb.set(env.DB, p)
-  }
-  return p
+// 建表/补列幂等:每个请求独立 await applySchema,确保首个请求在表结构就绪后
+// 再执行 upsert,避免冷启动时因表缺列直接 422。
+// ⚠️ 只缓存「已就绪」布尔值,绝不缓存 pending Promise——Cloudflare 启用
+// handle_cross_request_promise_resolution 后,跨请求复用一个在别的请求里
+// 创建的 Promise 会报「promise was created by a request that has since ended」
+// 且永远无法 settle。applySchema 有读版本标记的快速通道(命中仅 1 次 D1 往返),
+// 所以每请求调用开销极小;失败不标记 ready,下个请求自动重试。
+const schemaReadyByDb = new WeakMap<D1Database, boolean>()
+async function ensureSchema(env: WorkerEnv): Promise<string[]> {
+  if (schemaReadyByDb.get(env.DB)) return []
+  const failures = await applySchema(env.DB)
+  if (failures.length === 0) schemaReadyByDb.set(env.DB, true)
+  return failures
 }
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
@@ -981,6 +1014,158 @@ app.use('/api/admin/*', async (c, next) => {
  */
 app.get('/api/admin/ping', (c) => c.json({ ok: true }))
 
+// ==========================================================================
+// 在线客服:用户端无需登录(访客令牌),客服端统一走 /api/admin/* 鉴权中间件。
+// 仅海外版调用;国内版代码不含这些接口。
+// ==========================================================================
+
+function chatBody(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+}
+
+function chatOf(body: Record<string, unknown>): { kind: 'text' | 'image'; content: string } {
+  const kind = body.kind === 'image' ? 'image' : 'text'
+  if (kind === 'image') {
+    const url = str(body.imageUrl)
+    return { kind, content: isChatImageUrl(url) ? url : '' }
+  }
+  return { kind, content: str(body.text).trim().slice(0, 2000) }
+}
+
+/** 用户端 / 客服端共用:解析出当前请求的会话 ID。 */
+async function chatSessionId(
+  c: { env: WorkerEnv; req: { raw: Request; query: (k: string) => string | undefined } },
+  visitorId: unknown,
+): Promise<string | null> {
+  const userId = await resolveUser(c.env, c.req.raw)
+  return sessionIdOf(userId, visitorId)
+}
+
+app.post('/api/chat/send', async (c) => {
+  await ensureSchema(c.env)
+  const body = chatBody(await c.req.json().catch(() => ({})))
+  const sid = await chatSessionId(c, body.visitorId)
+  if (!sid) return c.json({ error: '访客标识无效,请重装或更新应用' }, 400)
+  const { kind, content } = chatOf(body)
+  if (!content) return c.json({ error: kind === 'image' ? '图片地址无效' : '消息不能为空' }, 400)
+  const userId = await resolveUser(c.env, c.req.raw)
+  const emailRow = userId
+    ? await c.env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first<{ email: string }>()
+    : null
+  const email = str(body.email).trim().slice(0, 120) || emailRow?.email || ''
+  await ensureSession(c.env, sid, { userId: userId || '', email, region: str(body.region).slice(0, 20) })
+  const { msg, needEmail } = await appendUserMessage(c.env, sid, kind, content)
+  if (needEmail) {
+    const session = await c.env.DB.prepare('SELECT email, region FROM chat_sessions WHERE id = ?')
+      .bind(sid)
+      .first<{ email: string; region: string }>()
+    const preview = kind === 'image' ? '[图片]' : content.slice(0, 200)
+    if (c.executionCtx?.waitUntil) {
+      c.executionCtx.waitUntil(
+        sendChatNotifyEmail(c.env, {
+          sid,
+          preview,
+          email: session?.email || '',
+          region: session?.region || '',
+        }),
+      )
+    }
+  }
+  return c.json({ ok: true, message: msg })
+})
+
+app.get('/api/chat/poll', async (c) => {
+  await ensureSchema(c.env)
+  const sid = await chatSessionId(c, c.req.query('visitorId'))
+  if (!sid) return c.json({ error: '访客标识无效' }, 400)
+  const since = int(c.req.query('since'), 0, Number.MAX_SAFE_INTEGER, 0)
+  const messages = await pollMessages(c.env, sid, since)
+  const unread = await unreadOf(c.env, sid)
+  return c.json({ messages, unread })
+})
+
+app.get('/api/chat/unread', async (c) => {
+  await ensureSchema(c.env)
+  const sid = await chatSessionId(c, c.req.query('visitorId'))
+  if (!sid) return c.json({ unread: 0, last_agent_at: '' })
+  return c.json({
+    unread: await unreadOf(c.env, sid),
+    last_agent_at: await lastAgentAtOf(c.env, sid),
+  })
+})
+
+app.post('/api/chat/read', async (c) => {
+  await ensureSchema(c.env)
+  const body = chatBody(await c.req.json().catch(() => ({})))
+  const sid = await chatSessionId(c, body.visitorId)
+  if (sid) await markUserRead(c.env, sid)
+  return c.json({ ok: true })
+})
+
+app.post('/api/chat/upload', async (c) => {
+  await ensureSchema(c.env)
+  const body = chatBody(await c.req.json().catch(() => ({})))
+  const sid = await chatSessionId(c, body.visitorId)
+  if (!sid) return c.json({ error: '访客标识无效' }, 400)
+  const url = await putChatImage(c.env, sid, str(body.dataUrl))
+  if (!url) return c.json({ error: '图片过大或格式不支持(仅 webp/jpeg/png,上限 2MB)' }, 400)
+  return c.json({ ok: true, url })
+})
+
+// ---- 客服端(admin) ----
+
+app.get('/api/admin/chat/sessions', async (c) => {
+  await ensureSchema(c.env)
+  return c.json({ sessions: await listChatSessions(c.env) })
+})
+
+app.get('/api/admin/chat/user', async (c) => {
+  await ensureSchema(c.env)
+  const sid = c.req.query('sessionId') || ''
+  if (!isValidSessionId(sid)) return c.json({ error: '会话标识无效' }, 400)
+  const meta = await getChatSessionMeta(c.env, sid)
+  if (!meta) return c.json({ error: '会话不存在' }, 404)
+  // 访客会话没有绑定账号,返回明确标记,前端展示为「访客咨询」
+  if (!meta.user_id) {
+    return c.json({ isVisitor: true, email: meta.email, region: meta.region, user: null })
+  }
+  const user = await getUserDetailById(c.env.DB, meta.user_id)
+  return c.json({ isVisitor: false, email: meta.email, region: meta.region, user })
+})
+
+app.get('/api/admin/chat/messages', async (c) => {
+  await ensureSchema(c.env)
+  const sid = c.req.query('sessionId') || ''
+  if (!isValidSessionId(sid)) return c.json({ error: '会话标识无效' }, 400)
+  await markAgentRead(c.env, sid)
+  const messages = await pollMessages(c.env, sid, int(c.req.query('since'), 0, Number.MAX_SAFE_INTEGER, 0))
+  return c.json({ messages })
+})
+
+app.post('/api/admin/chat/send', async (c) => {
+  await ensureSchema(c.env)
+  const body = chatBody(await c.req.json().catch(() => ({})))
+  const sid = str(body.sessionId)
+  if (!isValidSessionId(sid) || !(await sessionExists(c.env, sid))) {
+    return c.json({ error: '会话不存在' }, 404)
+  }
+  const { kind, content } = chatOf(body)
+  if (!content) return c.json({ error: kind === 'image' ? '图片地址无效' : '回复不能为空' }, 400)
+  const msg = await appendMessage(c.env, sid, 'agent', kind, content)
+  await markAgentRead(c.env, sid)
+  return c.json({ ok: true, message: msg })
+})
+
+app.post('/api/admin/chat/upload', async (c) => {
+  await ensureSchema(c.env)
+  const body = chatBody(await c.req.json().catch(() => ({})))
+  const sid = str(body.sessionId)
+  if (!isValidSessionId(sid)) return c.json({ error: '会话标识无效' }, 400)
+  const url = await putChatImage(c.env, sid, str(body.dataUrl))
+  if (!url) return c.json({ error: '图片过大或格式不支持(仅 webp/jpeg/png,上限 2MB)' }, 400)
+  return c.json({ ok: true, url })
+})
+
 // ---- 数据概览 --------------------------------------------------------------
 
 app.get('/api/admin/overview', async (c) => {
@@ -1464,6 +1649,62 @@ app.post('/api/activation/redeem', async (c) => {
     return c.json({ error: result.error }, result.status === 404 ? 404 : 409)
   }
   return c.json({ ok: true, activated: true })
+})
+
+// ---- Dodo 支付(海外用户):建单 / webhook 发码 / 状态轮询 --------------------
+
+/** 创建支付会话。仅登录用户可发起:支付成功后 webhook 需要 user_id 自动激活。 */
+app.post('/api/pay/dodo/checkout', async (c) => {
+  const userId = await resolveUser(c.env, c.req.raw)
+  if (!userId) return unauthorized()
+  const user = await getUserById(c.env.DB, userId)
+  if (!user) return unauthorized()
+  const result = await createCheckout(c.env, userId, user.email)
+  if (!result.ok) return c.json({ error: result.error }, result.status as 400 | 401 | 403 | 404 | 409 | 500 | 502 | 503)
+  return c.json({ ok: true, checkoutUrl: result.checkoutUrl, orderId: result.orderId, sessionId: result.sessionId })
+})
+
+/**
+ * Webhook 回调。路径 /api/pay/dodo/webhook-test 为测试模式,正式模式另配 /webhook。
+ * 必须用原始 body 验签,不可先 JSON 解析再序列化。
+ */
+async function runDodoWebhook(c: Context<{ Bindings: WorkerEnv }>) {
+  const raw = await c.req.raw.text()
+  const signed = await verifyWebhook(
+    raw,
+    {
+      id: c.req.header('webhook-id') || '',
+      signature: c.req.header('webhook-signature') || '',
+      timestamp: c.req.header('webhook-timestamp') || '',
+    },
+    c.env.DODO_WEBHOOK_SECRET || '',
+  )
+  if (!signed.ok) return c.json({ error: signed.error }, 401)
+  let payload: unknown
+  try {
+    payload = JSON.parse(raw)
+  } catch {
+    return c.json({ error: 'invalid json' }, 400)
+  }
+  const ev = parseSucceededEvent(payload, c.req.header('webhook-id') || '')
+  if (!ev) return c.json({ received: true, ignored: true }) // 非 payment.succeeded 直接确认
+  const result = await handleSucceeded(c.env, ev, nowIso())
+  if (!result.ok) return c.json({ error: result.error }, result.status as 400 | 404 | 500)
+  return c.json({ received: true, ...result })
+}
+
+app.post('/api/pay/dodo/webhook-test', (c) => runDodoWebhook(c))
+app.post('/api/pay/dodo/webhook', (c) => runDodoWebhook(c))
+
+/** 前端回跳后轮询支付状态:确认激活后刷新本地登录态。 */
+app.get('/api/pay/dodo/status', async (c) => {
+  const userId = await resolveUser(c.env, c.req.raw)
+  if (!userId) return unauthorized()
+  const orderId = str(c.req.query('orderId')).slice(0, 60)
+  if (!orderId) return c.json({ error: '缺少 orderId' }, 400)
+  const status = await getOrderStatus(c.env, userId, orderId)
+  if (!status) return c.json({ error: '订单不存在' }, 404)
+  return c.json({ ok: true, ...status })
 })
 
 // ---- 用户反馈(联系客服):公开提交,已登录自动带上账号身份 -------------------

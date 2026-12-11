@@ -23,9 +23,12 @@ import {
   updateProfile,
   redeemActivationCode,
   refreshAccount,
+  startDodoCheckout,
+  getDodoOrderStatus,
   warmDeviceFingerprint,
   AUTH_INVALID_EVENT,
   ACCOUNT_CHANGED_EVENT,
+  OPEN_LOGIN_EVENT,
   type AccountState,
   type DeviceInfo,
 } from './account'
@@ -165,7 +168,9 @@ export function AccountSetting({
   /** 登录成功后切换到该账号的独立本地库(账号数据隔离),返回并入的游客数据条数。 */
   onSwitchProfile?: (email: string) => Promise<number>
 }) {
-  const { t } = useI18n()
+  const { t, region } = useI18n()
+  // 会员定价随地区:中国大陆 ￥29.9,海外 $19.99(与购买弹窗 PurchaseSheet 同一判断)。
+  const vipPrice = region === 'CN' ? '￥29.9' : '$19.99'
   const [account, setAccount] = useState<AccountState | null>(() => loadAccount())
   const [modalView, setModalView] = useState<ModalView>(null)
   const [busy, setBusy] = useState(false)
@@ -333,9 +338,9 @@ export function AccountSetting({
           onClick={() => setPurchaseOpen(true)}
         >
           <span className="vip-marquee-track">
-            <span className="vip-marquee-text">{t('account.marquee')}</span>
+            <span className="vip-marquee-text">{t('account.marquee', { price: vipPrice })}</span>
             <span className="vip-marquee-text" aria-hidden="true">
-              {t('account.marquee')}
+              {t('account.marquee', { price: vipPrice })}
             </span>
           </span>
         </button>
@@ -614,12 +619,36 @@ function VipMark({ ok }: { ok: boolean }) {
 }
 
 /** 激活步骤文案:随语言变化,渲染时按当前语言取词条。 */
-function vipSteps(): string[] {
-  return [t('account.vipStep1'), t('account.vipStep2'), t('account.vipStep3')]
+function vipSteps(cn: boolean): string[] {
+  return cn
+    ? [t('account.vipStep1'), t('account.vipStep2'), t('account.vipStep3')]
+    : [t('account.vipStep1Dodo'), t('account.vipStep2Dodo'), t('account.vipStep3Dodo')]
+}
+
+/** 支付轮询:最多 5 分钟,每 4 秒查一次订单;激活成功即刷新账号本地态。 */
+function pollDodoOrder(orderId: string, onActivated: () => void): void {
+  let n = 0
+  const timer = window.setInterval(() => {
+    n += 1
+    void getDodoOrderStatus(orderId)
+      .then((s) => {
+        if (s.activated) {
+          window.clearInterval(timer)
+          onActivated()
+          window.dispatchEvent(new Event(ACCOUNT_CHANGED_EVENT))
+        } else if (s.status === 'no_code' || n >= 75) {
+          window.clearInterval(timer)
+        }
+      })
+      .catch(() => {
+        if (n >= 75) window.clearInterval(timer)
+      })
+  }, 4000)
 }
 
 function PurchaseSheet({ onClose }: { onClose: () => void }) {
-  const { t } = useI18n()
+  const { t, region } = useI18n()
+  const cn = region === 'CN'
   const [closing, setClosing] = useState(false)
   const closingRef = useRef(false)
   const [opening, setOpening] = useState(false)
@@ -637,9 +666,24 @@ function PurchaseSheet({ onClose }: { onClose: () => void }) {
     setErr('')
     setOpening(true)
     try {
-      await openUrl(PURCHASE_URL)
+      if (cn) {
+        // 国内:链动小铺下单 → 手动兑换激活码(现有链路,不变)
+        await openUrl(PURCHASE_URL)
+      } else {
+        // 海外:Dodo 收银台支付 → webhook 自动发码激活
+        const acc = loadAccount()
+        if (!acc) {
+          window.dispatchEvent(new Event(OPEN_LOGIN_EVENT))
+          throw new Error(t('store.notLoggedIn'))
+        }
+        const { checkoutUrl, orderId } = await startDodoCheckout()
+        await openUrl(checkoutUrl)
+        pollDodoOrder(orderId, requestClose)
+      }
     } catch (e) {
-      setErr(t('account.openBrowserFail', { message: (e as Error).message }))
+      // Tauri opener 失败时 reject 的是字符串而非 Error,.message 为 undefined → 占位符不替换。
+      const detail = e instanceof Error ? e.message : String(e)
+      setErr(t('account.openBrowserFail', { message: detail }))
     } finally {
       setOpening(false)
     }
@@ -667,7 +711,7 @@ function PurchaseSheet({ onClose }: { onClose: () => void }) {
         {/* 权益明细变长后只在内容区滚动,「立即购买」始终吸底可见。 */}
         <div className="vip-sheet-scroll">
           <div className="vip-price">
-            <span className="vip-price-num">￥29.9</span>
+            <span className="vip-price-num">{cn ? '￥29.9' : '$19.99'}</span>
             <span className="vip-price-note">{t('account.vipPriceNote')}</span>
           </div>
 
@@ -697,7 +741,7 @@ function PurchaseSheet({ onClose }: { onClose: () => void }) {
 
           <div className="vip-steps">
             <div className="vip-steps-title">{t('account.vipHowToActivate')}</div>
-            {vipSteps().map((s, i) => (
+            {vipSteps(cn).map((s, i) => (
               <div key={s} className="vip-step">
                 <span className="vip-step-num">{i + 1}</span>
                 <span>{s}</span>

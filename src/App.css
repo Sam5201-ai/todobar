@@ -2576,6 +2576,11 @@ kbd {
   animation: sheet-up 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* 在线客服 tab 的弹窗给更高上限,让会话区更高而不触发整页滚动 */
+.sheet.is-chat {
+  max-height: 92%;
+}
+
 .sheet-grip {
   width: 38px;
   height: 4px;
@@ -4176,6 +4181,68 @@ body.is-row-dragging * {
     opacity: 0;
     transform: translate(-50%, -6px);
   }
+}
+
+/* 客服新回复提醒:不自动消失,需用户点「查看」或「关闭」。 */
+.reply-notice {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 41;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 10px 8px 14px;
+  border-radius: 10px;
+  background: #2f6fed;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 8px 22px rgba(28, 39, 50, 0.32);
+  animation: toast-in 180ms ease;
+}
+
+.reply-notice-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reply-notice-view {
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  padding: 3px 9px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.reply-notice-view:hover {
+  background: rgba(255, 255, 255, 0.34);
+}
+
+.reply-notice-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.reply-notice-close:hover {
+  background: rgba(255, 255, 255, 0.22);
 }
 
 /* ===== 记生日(生日 tab) ===== */
@@ -6883,6 +6950,253 @@ body.is-row-dragging * {
 @media (prefers-reduced-motion: reduce) {
   .icon-cluster button .arch-land-badge,
   .topbar-menu .tm-item .arch-land-badge { animation: none; }
+}
+
+/* ===== 在线客服(仅海外版) ===== */
+.fab-support {
+  position: relative;
+}
+
+.chat-entry-dot {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff5d5d;
+  box-shadow: 0 0 0 2px var(--control-bg, #fff);
+}
+
+.chat-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 460px;
+  min-height: 0;
+}
+
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.chat-online {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2f9e63;
+}
+
+.chat-list {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--control-bg);
+}
+
+/* 拖拽图片到会话区时的高亮遮罩 */
+.chat-dropzone {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 2px dashed var(--accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--control-bg));
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.chat-empty {
+  margin: auto;
+  padding: 0 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.chat-row {
+  display: flex;
+}
+
+.chat-row.is-me {
+  justify-content: flex-end;
+}
+
+.chat-row.is-agent {
+  justify-content: flex-start;
+}
+
+.chat-bubble {
+  max-width: 82%;
+  padding: 8px 10px 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface, #fff);
+  font-size: 12.5px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.chat-row.is-me .chat-bubble {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.workspace.theme-dark .chat-row.is-me .chat-bubble {
+  color: #111318;
+}
+
+.chat-text {
+  white-space: pre-wrap;
+}
+
+/* 气泡顶部元信息行:身份标签靠左,时间紧跟其后,同一行不额外占高度 */
+.chat-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 5px;
+  margin-bottom: 2px;
+}
+
+/* 气泡身份标签:客服发的更醒目,避免用户误以为是自己的消息 */
+.chat-who {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #1d7ef0;
+  opacity: 0.95;
+}
+
+.chat-row.is-me .chat-who {
+  color: inherit;
+  opacity: 0.9;
+}
+
+.workspace.theme-dark .chat-who {
+  color: #6cb6ff;
+}
+
+.chat-time {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 1.3;
+  opacity: 0.65;
+  white-space: nowrap;
+}
+
+.chat-img {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  border-radius: 7px;
+  cursor: zoom-in;
+}
+
+.chat-error {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #e05a5a;
+}
+
+.chat-compose {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.chat-file {
+  display: none;
+}
+
+.chat-img-btn,
+.chat-send-btn {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--control-bg);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.chat-send-btn {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.workspace.theme-dark .chat-send-btn {
+  color: #111318;
+}
+
+.chat-img-btn:disabled,
+.chat-send-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chat-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--control-bg);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.chat-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* 在线客服图片大图预览:portal 到 body,不受 Sheet 容器裁剪 */
+.chat-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: rgba(15, 23, 42, 0.88);
+  cursor: zoom-out;
+}
+
+.chat-lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.45);
+  cursor: default;
 }
 
 

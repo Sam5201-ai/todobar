@@ -97,6 +97,18 @@ import {
   AUTH_BASE,
 } from './account'
 import type { FeedbackItem } from './account'
+import ChatPanel from './ChatPanel'
+import { chatUnread, getReplyNoticeCursor, setReplyNoticeCursor } from './chat'
+
+// 客服回复提醒 ↔ 设置页客服弹窗 之间的模块级通信(二者是不同组件、弹窗状态在设置页内):
+// - 主窗 App 检测到新回复时显示 reply-notice,点「查看」派发 OPEN 事件;
+// - 设置页 SidebarSettingsPanel 收到 OPEN 后展开面板并打开客服弹窗,
+//   同时把弹窗开关态通过 OPEN/CLOSE 事件回传,App 据此抑制/清除提示。
+const OPEN_SUPPORT_EVENT = 'todobar-open-support'
+const SUPPORT_STATE_EVENT = 'todobar-support-state'
+// 设置页关闭时 SidebarSettingsPanel 会整棵卸载,事件监听尚未注册就已派发的场景,
+// 用模块级标志兜底:点「查看」时置位,设置页组件挂载后检查并补开客服弹窗。
+let pendingSupportOpen = false
 import { effectiveAutoSync, useAccount } from './membership'
 import {
   currentAppVersion,
@@ -732,6 +744,106 @@ function App() {
   // ---- 同步:顶部图标 + toast 反馈 -------------------------------------------
 
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+
+  // ★客服回复提醒(2026-12-11):未打开客服弹窗时若有新回复(在线客服 / 反馈 / 需求提报),
+  //  在用户打开工具窗口时弹一次需主动关闭的提示条。用 localStorage ISO 水位去重:
+  //  一旦提示过即写入水位,同一条回复无论是否查看都不再重复打扰;打开弹窗时不提示。
+  const [replyNotice, setReplyNotice] = useState(false)
+  const replyNoticePendingRef = useRef('')
+  const supportSheetOpenRef = useRef(false)
+  const isOpenRef = useRef(false)
+  isOpenRef.current = isOpen
+
+  // 读取当前「未读客服回复」的最新时间:在线客服取 last_agent_at;
+  // 反馈/需求提报取未读条目最新一条回复的 created_at。两类取最新者。
+  const latestReplyAt = useCallback(async (): Promise<string> => {
+    let newest = ''
+    try {
+      const r = await chatUnread()
+      if (r.unread > 0 && r.last_agent_at && r.last_agent_at > newest) newest = r.last_agent_at
+    } catch {
+      /* 网络异常本次跳过 */
+    }
+    try {
+      const items = await fetchFeedbackHistory()
+      for (const f of items) {
+        if (!f.unread || !f.replies.length) continue
+        const last = f.replies[f.replies.length - 1]?.created_at || ''
+        if (last > newest) newest = last
+      }
+    } catch {
+      /* 未登录或网络异常:仅在线客服一路有效 */
+    }
+    return newest
+  }, [])
+
+  // 立即显示提示:写入水位(同一条回复此后不再提示,不管是否查看),清挂起态。
+  const showReplyNotice = useCallback((at: string) => {
+    setReplyNoticeCursor(at)
+    replyNoticePendingRef.current = ''
+    setReplyNotice(true)
+  }, [])
+
+  const flushReplyNotice = useCallback(() => {
+    if (!replyNoticePendingRef.current || supportSheetOpenRef.current) return
+    showReplyNotice(replyNoticePendingRef.current)
+  }, [showReplyNotice])
+
+  // 检测新回复:晚于水位且客服弹窗未开 → 挂起。若工具窗口正当面展开则立即显示,
+  // 否则等用户打开/切回窗口时再显示。
+  const detectReplyNotice = useCallback(async () => {
+    if (supportSheetOpenRef.current || replyNoticePendingRef.current) return
+    const newest = await latestReplyAt()
+    if (!newest || newest <= getReplyNoticeCursor()) return
+    replyNoticePendingRef.current = newest
+    if (isOpenRef.current && document.visibilityState === 'visible') flushReplyNotice()
+  }, [latestReplyAt, flushReplyNotice])
+
+  // 检测时机:挂载 + 每 30s(后台更新也能捕捉) + 窗口聚焦/重新可见 + 面板展开。
+  useEffect(() => {
+    let alive = true
+    const run = () => {
+      if (alive) void detectReplyNotice()
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        flushReplyNotice()
+        run()
+      }
+    }
+    run()
+    const timer = window.setInterval(run, 30_000)
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    // 客服弹窗开关态由 SidebarSettingsPanel 通过事件回传
+    const onSupportState = (e: Event) => {
+      supportSheetOpenRef.current = (e as CustomEvent<boolean>).detail === true
+      if (supportSheetOpenRef.current) {
+        setReplyNotice(false)
+        replyNoticePendingRef.current = ''
+        // 用户正在查看:水位推进到当前最新,关窗后不再重复打扰
+        void latestReplyAt().then((at) => {
+          if (at) {
+            setReplyNoticeCursor(at)
+            replyNoticePendingRef.current = ''
+          }
+        })
+      }
+    }
+    window.addEventListener(SUPPORT_STATE_EVENT, onSupportState)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+      window.removeEventListener(SUPPORT_STATE_EVENT, onSupportState)
+    }
+  }, [detectReplyNotice, flushReplyNotice, latestReplyAt])
+
+  // 面板由收起 → 展开:若有挂起回复,立即提示。
+  useEffect(() => {
+    if (isOpen) flushReplyNotice()
+  }, [isOpen, flushReplyNotice])
 
   // ---- 版本更新:App 根统一持有状态,首页弹窗与设置页共用同一份进度 -------------
   const [appVersion, setAppVersion] = useState('')
@@ -3486,6 +3598,36 @@ function App() {
             {toast.text}
           </div>
         )}
+
+        {/* 客服新回复提醒:需用户主动关闭,不自动消失。"查看"直接打开联系客服弹窗。 */}
+        {replyNotice ? (
+          <div className="reply-notice" role="status" aria-live="polite">
+            <span className="reply-notice-text">{t('chat.replyNotice')}</span>
+            <button
+              type="button"
+              className="reply-notice-view"
+              onClick={() => {
+                setReplyNotice(false)
+                // 客服弹窗在设置页组件内。若设置页当前关闭(该组件整棵卸载、监听未注册),
+                // 先置模块级标志兜底,再打开设置页;组件挂载后检查标志补开客服弹窗。
+                // 同时派发事件,覆盖设置页已打开(组件已挂载)的情况。
+                pendingSupportOpen = true
+                setIsSettingsOpen(true)
+                window.dispatchEvent(new Event(OPEN_SUPPORT_EVENT))
+              }}
+            >
+              {t('chat.replyNoticeView')}
+            </button>
+            <button
+              type="button"
+              className="reply-notice-close"
+              aria-label={t('chat.replyNoticeDismiss')}
+              onClick={() => setReplyNotice(false)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        ) : null}
       </aside>
       </div>
       {/* /dock-layer */}
@@ -4642,6 +4784,44 @@ function SidebarSettingsPanel({
           : syncState.status
   const [supportOpen, setSupportOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  // 在线客服入口红点:仅设置页挂载期间 20 秒查一次,打开弹窗即清零。
+  const [chatUnreadCount, setChatUnreadCount] = useState(0)
+  useEffect(() => {
+    let alive = true
+    const tick = () => {
+      void chatUnread()
+        .then((r) => {
+          if (alive) setChatUnreadCount(r.unread)
+        })
+        .catch(() => {})
+    }
+    tick()
+    const timer = window.setInterval(tick, 20_000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  // ★客服回复提醒联动(2026-12-11):收到主窗「查看」请求 → 打开客服弹窗(默认 chat tab);
+  //  客服弹窗开关态变化 → 回传主窗,用于抑制「客服弹窗已打开时的重复 toast」。
+  useEffect(() => {
+    const onOpen = () => {
+      pendingSupportOpen = false
+      setSupportOpen(true)
+    }
+    window.addEventListener(OPEN_SUPPORT_EVENT, onOpen)
+    // 挂载兜底:设置页由「查看」按钮打开时,事件在监听注册前就派发完了,
+    // 靠模块级标志在这里补开客服弹窗(默认 chat tab)。
+    if (pendingSupportOpen) {
+      pendingSupportOpen = false
+      setSupportOpen(true)
+    }
+    return () => window.removeEventListener(OPEN_SUPPORT_EVENT, onOpen)
+  }, [])
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent(SUPPORT_STATE_EVENT, { detail: supportOpen }))
+  }, [supportOpen])
   // 版本记录:列表弹窗 + 详情弹窗(点击卡片后挂载第二层)。
   const [changelogOpen, setChangelogOpen] = useState(false)
   const [changelogItem, setChangelogItem] = useState<ReleaseRecord | null>(null)
@@ -4991,6 +5171,9 @@ function SidebarSettingsPanel({
         >
           <MessageCircle size={14} />
           {t('support.title')}
+          {chatUnreadCount > 0 ? (
+            <span className="chat-entry-dot" aria-label={t('chat.unreadAria')} />
+          ) : null}
         </button>
       </div>
 
@@ -5011,6 +5194,7 @@ function SidebarSettingsPanel({
             setSupportOpen(false)
             setHistoryOpen(true)
           }}
+          onChatRead={() => setChatUnreadCount(0)}
         />
       ) : null}
       {historyOpen ? <SupportHistorySheet onClose={() => setHistoryOpen(false)} /> : null}
@@ -6441,9 +6625,17 @@ function useSheetClose(onClose: () => void) {
  *  由父组件条件渲染(关即卸载),与 AddTaskSheet 等弹窗同模式——
  *  不能做成 open 常驻组件:useSheetClose 的 closingRef 关闭后不复位,
  *  复用实例会让下次打开带着 is-closing 遮罩盖死整页。 */
-function SupportSheet({ onClose, onOpenHistory }: { onClose: () => void; onOpenHistory: () => void }) {
+function SupportSheet({
+  onClose,
+  onOpenHistory,
+  onChatRead,
+}: {
+  onClose: () => void
+  onOpenHistory: () => void
+  onChatRead?: () => void
+}) {
   const { closing, requestClose } = useSheetClose(onClose)
-  const [tab, setTab] = useState<'issue' | 'demand' | 'developer'>('issue')
+  const [tab, setTab] = useState<'chat' | 'issue' | 'demand' | 'developer'>('chat')
   const [text, setText] = useState('')
   const [contact, setContact] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -6467,8 +6659,8 @@ function SupportSheet({ onClose, onOpenHistory }: { onClose: () => void; onOpenH
   }, [])
 
   const submit = () => {
-    // 加入反馈群 tab 无提交动作(按钮不渲染),此处守卫同时收窄 FeedbackKind 类型
-    if (tab === 'developer') return
+    // 在线客服 / 加入反馈群 tab 无提交动作(按钮不渲染),此处守卫同时收窄 FeedbackKind 类型
+    if (tab !== 'issue' && tab !== 'demand') return
     const content = text.trim()
     if (!content) {
       setStatus({ ok: false, text: t('feedback.emptyContent') })
@@ -6494,7 +6686,7 @@ function SupportSheet({ onClose, onOpenHistory }: { onClose: () => void; onOpenH
   return (
     <div className={`sheet-backdrop ${closing ? 'is-closing' : ''}`} onClick={requestClose}>
       <div
-        className={`sheet ${closing ? 'is-closing' : ''}`}
+        className={`sheet ${tab === 'chat' ? 'is-chat' : ''} ${closing ? 'is-closing' : ''}`}
         role="dialog"
         aria-label={t('support.title')}
         onClick={(e) => e.stopPropagation()}
@@ -6502,6 +6694,15 @@ function SupportSheet({ onClose, onOpenHistory }: { onClose: () => void; onOpenH
         <div className="sheet-grip" aria-hidden="true" />
         <div className="sheet-title">{t('support.title')}</div>
         <div className="fb-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'chat'}
+            className={tab === 'chat' ? 'is-active' : ''}
+            onClick={() => setTab('chat')}
+          >
+            {t('chat.tab')}
+          </button>
           <button
             type="button"
             role="tab"
@@ -6530,7 +6731,9 @@ function SupportSheet({ onClose, onOpenHistory }: { onClose: () => void; onOpenH
             {t('feedback.tabGroup')}
           </button>
         </div>
-        {tab === 'developer' ? (
+        {tab === 'chat' ? (
+          <ChatPanel onRead={onChatRead} />
+        ) : tab === 'developer' ? (
           /* 扫码加开发者微信:无提交动作,表单整体让位给二维码 */
           <div className="fb-developer">
             <div className="fb-dev-qr-wrap">
@@ -6573,19 +6776,27 @@ function SupportSheet({ onClose, onOpenHistory }: { onClose: () => void; onOpenH
             ) : null}
           </>
         )}
-        {/* 提交与历史记录同一行,宽度比 历史:提交 = 1:3;加入反馈群无需提交,历史记录独占整行 */}
-        <div className="fb-foot">
-          <button type="button" className="fb-history-btn" onClick={onOpenHistory}>
-            <History size={14} />
-            {t('feedback.history')}
-            {unread ? <span className="fb-dot" aria-label={t('feedback.unreadAria')} /> : null}
-          </button>
-          {tab === 'developer' ? null : (
-            <button type="button" className="fb-submit" onClick={submit} disabled={submitting}>
-              {submitting ? t('feedback.submitting') : t('feedback.submit')}
+        {/* 在线客服 tab 只保留关闭;其余沿用「历史 1 : 提交 3」,加入反馈群时历史独占整行 */}
+        {tab === 'chat' ? (
+          <div className="fb-foot">
+            <button type="button" className="fb-submit" onClick={requestClose}>
+              {t('chat.close')}
             </button>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="fb-foot">
+            <button type="button" className="fb-history-btn" onClick={onOpenHistory}>
+              <History size={14} />
+              {t('feedback.history')}
+              {unread ? <span className="fb-dot" aria-label={t('feedback.unreadAria')} /> : null}
+            </button>
+            {tab === 'developer' ? null : (
+              <button type="button" className="fb-submit" onClick={submit} disabled={submitting}>
+                {submitting ? t('feedback.submitting') : t('feedback.submit')}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

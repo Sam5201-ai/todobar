@@ -911,6 +911,11 @@ fn rebuild_main_window(app: &tauri::AppHandle) {
             .additional_browser_args(
                 "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --use-fake-ui-for-media-stream --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling",
             );
+            // [在线客服] Windows 把文件拖放交还 WebView DOM,否则 onDrop 拿不到拖入的图片。
+            #[cfg(windows)]
+            let builder = builder.drag_and_drop(false);
+            #[cfg(not(windows))]
+            let builder = builder;
             if let Err(e) = builder.build() {
                 append_app_log(&format!("main window rebuild failed: {e}"));
             }
@@ -1122,6 +1127,16 @@ fn register_screenshot_shortcuts(
         // 与「注册上了但窗口没进前台」两类完全不同的故障。
         if let Err(e) = gs.on_shortcut(sc.as_str(), move |app, _sc, event| {
             if event.state() == ShortcutState::Pressed {
+                // [DIAG] 触发瞬间的光标坐标(最接近用户操作时刻),用于对比命令执行时的光标。
+                crate::append_app_log(&format!(
+                    "[shot][DIAG] hotkey kind={} cursor={:?} t={}",
+                    k,
+                    crate::screenshot::cursor_pos(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                ));
                 let _ = app.emit_to("main", "screenshot-trigger", k.clone());
             }
         }) {
@@ -2143,6 +2158,9 @@ pub fn run() {
                 .additional_browser_args(
                     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --use-fake-ui-for-media-stream --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling",
                 );
+                // [在线客服] Windows 把文件拖放交还 WebView DOM,否则 onDrop 拿不到拖入的图片。
+                #[cfg(windows)]
+                let main_builder = main_builder.drag_and_drop(false);
                 // page load 监听走下方 Builder 全局 on_page_load(对所有窗口生效,
                 // 含看门狗重建的主窗),这里不重复挂。
                 if let Err(e) = main_builder.build() {

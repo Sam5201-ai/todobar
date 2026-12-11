@@ -730,10 +730,17 @@ mod imp {
     pub fn capture_screen(_app: tauri::AppHandle) -> Result<ScreenCapture, String> {
         unsafe {
             // 让进程按每显示器 DPI 感知,这样所有 GDI / monitor API 返回物理像素。
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let awareness_result = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let awareness_set = awareness_result.is_ok();
+            // [DIAG] 当前线程实际 DPI 感知上下文(-4=PER_MONITOR_V2, -3=PER_MONITOR, -2=SYSTEM, -1=UNAWARE)。
+            // 若为 -1/-2,GetCursorPos 返回虚拟化坐标,MonitorFromPoint 会命中错误屏。
+            let ctx_raw = GetThreadDpiAwarenessContext().0 as isize;
 
             // ① 光标 → 所在显示器 → 物理矩形 + 有效 DPI。
             if let Some((cx, cy)) = cursor_pos() {
+                crate::append_app_log(&format!(
+                    "[shot][DIAG] cmd-enter cursor=({cx},{cy}) awareness_set={awareness_set} ctx={ctx_raw}",
+                ));
                 let hmon = MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTONEAREST);
                 if !hmon.is_invalid() {
                     let mut info = MONITORINFO {
@@ -746,6 +753,11 @@ mod imp {
                         let mut dpi_y: u32 = 96;
                         let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
                         let scale = dpi_x as f64 / 96.0;
+                        crate::append_app_log(&format!(
+                            "[shot][DIAG] monitor-hit rect=({},{},{},{}) dpi=({dpi_x},{dpi_y}) scale={scale} primary={}",
+                            r.left, r.top, r.right, r.bottom,
+                            (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                        ));
                         return capture_rect_to_png(
                             r.left,
                             r.top,

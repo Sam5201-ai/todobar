@@ -132,6 +132,33 @@ CREATE TABLE IF NOT EXISTS activation_codes (
   PRIMARY KEY (code)
 );
 CREATE INDEX IF NOT EXISTS idx_codes_status ON activation_codes(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_codes_batch ON activation_codes(batch, status);
+
+-- Dodo 支付订单:每笔支付对应一条,webhook 回调凭 session_id / payment_id 幂等关联。
+-- status = pending(已建单) | paid(已回调发码) | no_code(码池耗尽,待人工补发)
+CREATE TABLE IF NOT EXISTS dodo_orders (
+  session_id   TEXT    NOT NULL,
+  payment_id   TEXT    NOT NULL DEFAULT '',
+  order_id     TEXT    NOT NULL,
+  user_id      TEXT    NOT NULL,
+  product_id   TEXT    NOT NULL DEFAULT '',
+  status       TEXT    NOT NULL DEFAULT 'pending',
+  code         TEXT    NOT NULL DEFAULT '',
+  error        TEXT    NOT NULL DEFAULT '',
+  created_at   TEXT    NOT NULL,
+  paid_at      TEXT,
+  PRIMARY KEY (session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dodo_orders_user ON dodo_orders(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_dodo_orders_payment ON dodo_orders(payment_id);
+
+-- Dodo webhook 幂等账本:同一 webhook-id 只处理一次,防重试重复发码。
+CREATE TABLE IF NOT EXISTS dodo_webhook_events (
+  webhook_id   TEXT    NOT NULL,
+  event_type   TEXT    NOT NULL DEFAULT '',
+  created_at   TEXT    NOT NULL,
+  PRIMARY KEY (webhook_id)
+);
 
 -- 埋点事件:source = site(下载页) 或 app(工具内),event 取值见 ALLOWED_EVENTS
 -- uid/device/sess 为 v2 口径新增:uid=账号(未登录空) / device=设备指纹 / sess=会话ID
@@ -200,6 +227,32 @@ CREATE TABLE IF NOT EXISTS feedback_replies (
   created_at   TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_fbreplies_fb ON feedback_replies(feedback_id, created_at);
+
+-- 在线客服会话:一个用户一条。id = u:<user_id>(登录) 或 g:<visitorToken>(未登录)。
+-- 未读分两侧独立计数:user_unread=用户侧红点,agent_unread=后台会话列表红点。
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id              TEXT    PRIMARY KEY,
+  user_id         TEXT    NOT NULL DEFAULT '',
+  email           TEXT    NOT NULL DEFAULT '',
+  region          TEXT    NOT NULL DEFAULT '',
+  last_message_at TEXT    NOT NULL DEFAULT '',
+  user_unread     INTEGER NOT NULL DEFAULT 0,
+  agent_unread    INTEGER NOT NULL DEFAULT 0,
+  created_at      TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_last ON chat_sessions(last_message_at);
+
+-- 在线客服消息:sender = user(用户) | agent(管理员);kind = text | image。
+-- content 为文本或 R2 图片绝对 URL(图片不进 D1)。
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT    NOT NULL,
+  sender     TEXT    NOT NULL,
+  kind       TEXT    NOT NULL DEFAULT 'text',
+  content    TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, id);
 
 INSERT OR IGNORE INTO release_notes (version, release_date, title, items, created_at) VALUES
 ('0.2.8', '2026-10-16', '修复更新后丢失数据与登录态', '["修复更新后存储位置被重置、页面变空:存储位置指针与登录态改由主目录 ~/.ticktask/config.json 持久化,跨更新存活,启动自愈","修复「恢复云端数据」无反馈:登录态跨更新保留,未登录明确提示,成功精确反馈条数","新增「查找本地数据」:扫描常见位置找回误丢失的本地数据库目录,一键恢复"]', '2026-10-16T20:00:00.000Z'),
@@ -314,7 +367,7 @@ function splitSqlStatements(sql: string): string[] {
 
 // Schema 版本号:任何表结构/补列/回填逻辑变更时必须同步 +1,
 // 否则已写标记的线上库会走快速通道跳过全量 applySchema,新结构不会被补上。
-const SCHEMA_VERSION = '2026-10-28.1'
+const SCHEMA_VERSION = '2026-12-10.2'
 
 /**
  * Idempotently create the schema. Safe to call on every cold start.

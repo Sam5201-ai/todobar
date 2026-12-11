@@ -468,6 +468,37 @@ export async function redeemActivationCode(code: string): Promise<AccountState> 
   return next
 }
 
+// ===== Dodo 支付(海外用户):建单 + 状态轮询 ================================
+
+/** 发起 Dodo 支付,返回一次性收银台 URL 与订单号。需已登录。 */
+export async function startDodoCheckout(): Promise<{ checkoutUrl: string; orderId: string }> {
+  const cur = loadAccount()
+  if (!cur) throw new Error(t('store.notLoggedIn'))
+  const res = await fetch(`${AUTH_BASE}/api/pay/dodo/checkout`, {
+    method: 'POST',
+    headers: authHeaders(),
+  })
+  if (!res.ok) throw new Error(await errMsg(res))
+  const json = (await res.json()) as { checkoutUrl?: string; orderId?: string }
+  if (!json.checkoutUrl || !json.orderId) throw new Error(t('account.dodoBadResponse'))
+  return { checkoutUrl: json.checkoutUrl, orderId: json.orderId }
+}
+
+/** 轮询支付结果:status=paid 且 activated=true 表示已自动发码激活。 */
+export async function getDodoOrderStatus(
+  orderId: string,
+): Promise<{ status: string; activated: boolean }> {
+  const cur = loadAccount()
+  if (!cur) throw new Error(t('store.notLoggedIn'))
+  const res = await fetch(
+    `${AUTH_BASE}/api/pay/dodo/status?orderId=${encodeURIComponent(orderId)}`,
+    { headers: authHeaders() },
+  )
+  if (!res.ok) throw new Error(await errMsg(res))
+  const json = (await res.json()) as { status?: string; activated?: boolean }
+  return { status: json.status || 'pending', activated: Boolean(json.activated) }
+}
+
 // ===== 用户反馈(联系客服):问题反馈 / 需求提报,提交到后台管理平台 =====
 
 export type FeedbackKind = 'issue' | 'demand'

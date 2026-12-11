@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { getMonthCells, getHuangliDetail, hlKey, type HlCell, type HlDetail } from './huangli'
+import { almanacForRegion } from './config/market'
 import { useI18n, type LocaleKey } from './i18n'
 
 /** 周表头(周一→周日,渲染期 t() 取词)。 */
@@ -19,17 +20,22 @@ function yearOptions(): number[] {
  * 自包含组件,工具栏用 sticky 固定在滚动区顶部。
  */
 export function HuangliView() {
-  const { t, locale } = useI18n()
+  const { t, locale, region } = useI18n()
+  // 中国历法(CN/TW)才渲染农历/宜忌/节气;海外降级为公历日历(见 market.ts 决策 2)。
+  const almanac = almanacForRegion(region)
   const now = new Date()
   const todayKey = hlKey(now.getFullYear(), now.getMonth() + 1, now.getDate())
   const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() + 1 })
   const [selectedKey, setSelectedKey] = useState(todayKey)
 
-  const cells = useMemo(() => getMonthCells(cursor.year, cursor.month, todayKey), [cursor, todayKey])
+  const cells = useMemo(
+    () => getMonthCells(cursor.year, cursor.month, todayKey, almanac),
+    [cursor, todayKey, almanac, locale],
+  )
   const detail: HlDetail = useMemo(() => {
     const [y, m, d] = selectedKey.split('-').map(Number)
-    return getHuangliDetail(y, m, d)
-  }, [selectedKey, locale])
+    return getHuangliDetail(y, m, d, almanac)
+  }, [selectedKey, locale, almanac])
 
   const shiftMonth = (delta: number) => {
     setCursor((c) => {
@@ -120,7 +126,7 @@ export function HuangliView() {
       </div>
 
       {/* 选中日期的万年历详情 */}
-      <DetailPanel detail={detail} isToday={detail.key === todayKey} />
+      <DetailPanel detail={detail} isToday={detail.key === todayKey} almanac={almanac} />
     </div>
   )
 }
@@ -176,11 +182,42 @@ function InfoItem({ label, value, wide }: { label: string; value: string; wide?:
   )
 }
 
-function DetailPanel({ detail, isToday }: { detail: HlDetail; isToday: boolean }) {
+function DetailPanel({ detail, isToday, almanac }: { detail: HlDetail; isToday: boolean; almanac: boolean }) {
   const { t } = useI18n()
   // 星期:农历库的 weekCn 是中文字符专名,这里按日期换算本地星期再取词条(周日→huangli.week.7)。
   const dow = new Date(detail.year, detail.month - 1, detail.day).getDay()
   const week = t(WEEK_HEADERS[(dow + 6) % 7])
+
+  // 海外:只显示公历日期 + 星期 + 国际节日,整块黄历(农历/干支/宜忌/神煞/详情表)不渲染。
+  if (!almanac) {
+    return (
+      <div className="hl-detail">
+        <div className="hl-detail-banner">
+          {t('huangli.detailTitle', { y: detail.year, m: detail.month, d: detail.day })}
+          {isToday ? t('huangli.todaySuffix') : ''}
+        </div>
+        <div className="hl-big-card">
+          <div className="hl-big-head">{t('huangli.bigHeadOverseas', { y: detail.year, m: detail.month, week })}</div>
+          <div className="hl-big-num">{detail.day}</div>
+        </div>
+        {detail.festivals.length > 0 && (
+          <div className="hl-tags-block">
+            <div className="hl-tag-row">
+              <i className="hl-tag-label tone-info">{t('huangli.tag.festival')}</i>
+              <div className="hl-tags">
+                {detail.festivals.map((f) => (
+                  <span key={f} className="hl-tag tone-info">
+                    {f}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="hl-detail">
       <div className="hl-detail-banner">
