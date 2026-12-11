@@ -170,21 +170,32 @@ export function sanitizeTopbarTools(value: unknown): TopbarToolsPref {
 
 /**
  * 顶栏可容纳的工具槽位数(不含「⋯ 更多」与固定设置按钮)。
- * 与预览一致:340px → 4 槽,300px → 5 槽(品牌文字收起腾出空间),500px → 6 槽(封顶)。
- * 面板宽度非原生模式还会被 `min(..., 100vw - 32px)` 压缩,这里按设置值计算即可,
- * 极端窄屏由 CSS 容器查询继续缩小按钮,不会溢出。
+ * 与 App.css 容器查询同源:content = 面板宽度 − 33(左右 padding 15+18)。
+ *
+ * ⚠️ 槽位数必须随面板宽度「单调不减」。旧实现按 cq295/cq327 的收缩态估算,
+ * 324px 算出 6 槽、340px 却只有 4 槽(品牌文字收起省出的空间全被拿去加图标),
+ * 出现「面板更窄、图标反而更多」,把固定设置按钮挤到窗口右缘几乎看不见。
+ * 现改为一律按「最坏情况」(品牌显示 + 大号按钮)估算,收缩态省下的空间留给
+ * 浏览器作真实余量,槽位随宽度严格单调。
  */
 export function topbarSlots(panelWidth: number): number {
   const content = panelWidth - 33
   const cq367 = content <= 367
-  const cq327 = content <= 327
   const cq295 = content <= 295
-  const btn = cq327 ? 26 : 30
+  // 余量一律按「最坏情况」估算:品牌文字显示(84/86px)+ 大号按钮(30px)。
+  // 不能按 cq295/cq327 的收缩态计算——那会让槽位在阈值处骤降/骤升,出现
+  // 「324px 6 槽 > 340px 4 槽」「367px 4 槽 < 360px 5 槽」的非单调,
+  // 且收缩态省下的空间全变成图标会挤掉固定设置按钮。收缩态省下的空间
+  // 留给浏览器作为真实余量,正好保证设置入口始终完整可见。
+  const btn = 30
   const gap = cq367 ? 3 : 5
-  const brand = cq295 ? 24 : cq367 ? 84 : 86
-  // 16 = header 左右 gap;2×btn = 更多 + 设置;末 16 = 按钮间距与右侧安全余量
+  const brand = cq367 ? 84 : 86
+  // 16 = header gap;2×btn = 更多 + 设置;末 16 = 右侧安全余量
   const usable = content - brand - 16 - btn - btn - 16
-  return Math.max(2, Math.min(6, Math.floor(usable / (btn + gap))))
+  const raw = Math.floor(usable / (btn + gap))
+  // cq295 再收 1 槽,给极窄面板(≤328px)的双按钮留足空间。
+  const cap = cq295 ? 4 : cq367 ? 5 : 6
+  return Math.max(2, Math.min(cap, raw))
 }
 
 /** 按当前偏好、面板宽度与平台能力,拆出「顶栏显示」与「收进更多」两组。

@@ -89,6 +89,10 @@ export function initI18n(): void {
     state = inferred
     // 刻意不落盘:磁盘里可能有用户上次显式选择的地区,留给下面的回灌恢复。
   }
+  // ⚠️ useI18n() 经 snapshot 取值,t() 直接读 state。二者必须在此同步,
+  // 否则首帧界面文案已是新语言、下拉框却仍显示模块初始值(重启后语言/地区
+  // 显示成简体中文/中国大陆的根因)。emitChange 此刻 listeners 为空,直接对齐即可。
+  snapshot = { ...state }
   applyLocaleSideEffects()
 
   // 磁盘回灌:localStorage 缺失/损坏(新窗口/清缓存)时,用磁盘持久化的用户选择接管。
