@@ -1321,7 +1321,7 @@ function mainWindowOccupancy(
   const panelW =
     typeof pref.panelWidth === 'number' && Number.isFinite(pref.panelWidth)
       ? pref.panelWidth
-      : 340
+      : 380
   const tabW =
     typeof pref.tabWidth === 'number' && Number.isFinite(pref.tabWidth)
       ? pref.tabWidth

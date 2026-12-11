@@ -122,7 +122,7 @@ export type SidebarSettings = {
 }
 
 export const defaultSidebarSettings: SidebarSettings = {
-  panelWidth: 340,
+  panelWidth: 380,
   tabWidth: 42,
   handleHeight: 84,
   handleY: 50,
