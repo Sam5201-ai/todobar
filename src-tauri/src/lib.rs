@@ -173,6 +173,106 @@ fn is_elevated() -> bool {
     }
 }
 
+/// [0.4.89] 恒提权环境检测:UAC 被关闭,或当前账户是内置 Administrator(SID -500)。
+///
+/// 这类环境下 explorer.exe 本身也是提权令牌,「explorer 代启降权」根本不生效,
+/// 而程序却会写 flag 并 500ms 后自杀,代启实例又被单实例插件拦截 → 两个进程都退出
+/// → 表现为双击闪退。对这类环境唯一正确的做法是「直接放行、不降权、不自杀、不弹窗」。
+#[cfg(windows)]
+fn is_uac_disabled() -> bool {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let sys = match hklm.open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System")
+    {
+        Ok(k) => k,
+        Err(_) => return false,
+    };
+    // EnableLUA=1 为默认(开启);读取失败按「开启」处理,避免误判为恒提权。
+    let enable: u32 = sys.get_value("EnableLUA").unwrap_or(1);
+    enable == 0
+}
+
+/// 当前进程令牌所属账户是否为内置 Administrator(SID 以 -500 结尾)。
+///
+/// 直接解析 SID 二进制结构判断,避免依赖需要额外 feature 的 ConvertSidToStringSidW:
+/// 内置 Administrator 的 SID 形如 S-1-5-21-x-y-z-500 —— SubAuthorityCount=5,
+/// 且最后一个子授权为 500。
+#[cfg(windows)]
+fn is_builtin_administrator() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenUser, PSID, SID, TOKEN_USER, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = Default::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        if needed == 0 {
+            let _ = CloseHandle(token);
+            return false;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            needed,
+            &mut needed,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        if !ok {
+            return false;
+        }
+        // PSID 是指向 SID 结构的指针;读取其 SubAuthority 数组判断末尾是否为 500。
+        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
+        let sid_ptr: PSID = tu.User.Sid;
+        if sid_ptr.0.is_null() {
+            return false;
+        }
+        let sid = &*(sid_ptr.0 as *const SID);
+        if sid.SubAuthorityCount != 5 {
+            return false;
+        }
+        // SubAuthority 是柔性数组 [u32; 1],通过指针偏移读取第 5 个元素。
+        let subs = sid.SubAuthority.as_ptr();
+        *subs.add((sid.SubAuthorityCount - 1) as usize) == 500
+    }
+}
+
+/// 是否处于「恒提权」环境:explorer 也是提权令牌,explorer 代启降权无效。
+#[cfg(windows)]
+fn is_permanently_elevated() -> bool {
+    is_uac_disabled() || is_builtin_administrator()
+}
+
+/// flag 视为有效的最长秒数:超过则认定是上次异常残留,不再据此弹窗放行。
+#[cfg(windows)]
+const ELEVATED_FLAG_TTL_SECS: u64 = 2;
+
+/// 读取 flag 是否「新鲜」。写入内容为 UNIX 秒时间戳;旧版写入的 "1" 会被判为陈旧。
+#[cfg(windows)]
+fn elevated_flag_is_fresh(flag: &std::path::Path) -> bool {
+    let ts: u64 = match std::fs::read_to_string(flag).ok().and_then(|s| s.trim().parse().ok()) {
+        Some(v) => v,
+        None => return false,
+    };
+    // 时间戳早于 2020-01-01,视为旧格式/异常值 → 陈旧。
+    if ts < 1_577_836_800 {
+        return false;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    now.saturating_sub(ts) <= ELEVATED_FLAG_TTL_SECS
+}
+
 fn win_msg_box(text: &str) {
     #[cfg(windows)]
     {
@@ -196,6 +296,11 @@ fn win_msg_box(text: &str) {
 ///
 /// explorer 以普通用户令牌运行,由它代为启动的应用继承普通权限,从源头杜绝
 /// 「提权实例锁死 WebView2 数据目录」。flag 文件防止极端环境下的无限重启循环。
+///
+/// [0.4.89] 两处加固:
+/// 1) 恒提权环境(UAC 关闭 / 内置 Administrator)直接放行——该环境 explorer 也是提权,
+///    代启降权无效且会与单实例插件互相残杀导致双击闪退;
+/// 2) flag 写入时间戳并加 2s TTL,残留的陈旧 flag 不再触发误弹窗。
 #[cfg(windows)]
 fn handle_elevation(app: &tauri::AppHandle) {
     // [0.4.48] 开发构建一律直通,不降权重启。
@@ -216,24 +321,47 @@ fn handle_elevation(app: &tauri::AppHandle) {
         return;
     }
 
+    // [0.4.89] 恒提权环境(UAC 关闭 / 内置 Administrator):
+    // explorer 本身就是提权令牌,「explorer 代启降权」无效;原逻辑会写 flag→代启→
+    // 500ms 自杀,而代启实例又被单实例插件拦截,导致两个进程都退出(双击闪退)。
+    // 这类环境降权没有意义,直接放行、不写 flag、不自杀、不弹窗,从源头消除竞态。
     let flag = std::env::var("USERPROFILE")
         .ok()
         .map(|h| PathBuf::from(h).join(".ticktask").join("elevated_relaunch.flag"));
 
+    if is_permanently_elevated() {
+        if let Some(flag) = &flag {
+            let _ = std::fs::remove_file(flag);
+        }
+        return;
+    }
+
     if let Some(flag) = flag {
         if flag.exists() {
-            // 上一次降权重启后仍是提权(异常环境),不再循环,给出指引后继续运行。
-            let _ = std::fs::remove_file(&flag);
-            win_msg_box(
-                "Tacco 正以管理员身份运行,这可能导致界面假死。\n\
-                 请关闭本程序后,直接双击桌面图标启动(不要右键\"以管理员身份运行\")。",
-            );
-            return;
+            // flag 超时清理:超过 TTL 判为上次异常残留,删除后按「未降权过」继续,
+            // 避免残留 flag 导致下次启动误弹窗(弹窗后放行会让提权实例常驻锁死 WebView2)。
+            if elevated_flag_is_fresh(&flag) {
+                // 上一次降权重启后仍是提权(异常环境),不再循环,给出指引后继续运行。
+                let _ = std::fs::remove_file(&flag);
+                win_msg_box(
+                    "Tacco 正以管理员身份运行,这可能导致界面假死。\n\
+                     请关闭本程序后,直接双击桌面图标启动(不要右键\"以管理员身份运行\")。",
+                );
+                return;
+            } else {
+                // 陈旧 flag:清除后继续正常降权流程。
+                let _ = std::fs::remove_file(&flag);
+            }
         }
         if let Some(parent) = flag.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(&flag, b"1");
+        // 写入当前 UNIX 秒时间戳,供 TTL 判定。
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = std::fs::write(&flag, now.to_string());
 
         // 由 explorer 代理启动(降权),随后退出当前提权进程。
         if let Ok(exe) = std::env::current_exe() {

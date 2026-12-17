@@ -1,5 +1,5 @@
 {
-  "version": "0.4.87",
-  "url": "https://sync.tuanzhang.site/Tacco-setup.exe?v=0.4.87",
-  "notes": "0.4.87 更新：问题优化。1、修复日期弹窗中的日期对应错误的问题；2、随手记功能优化：倾斜字体不生效问题、分类创建问题。"
+  "version": "0.4.89",
+  "url": "https://sync.tuanzhang.site/Tacco-setup.exe?v=0.4.89",
+  "notes": "0.4.89 更新：启动体验优化。修复部分 Windows 10 电脑上双击打开时出现的管理员弹窗或闪退问题，提升启动稳定性。"
 }
