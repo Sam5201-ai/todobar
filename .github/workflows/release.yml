@@ -5,6 +5,18 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Build platform"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - macos
+          - macos-arm
+          - macos-intel
+          - windows
 
 permissions:
   contents: write
@@ -12,21 +24,29 @@ permissions:
 jobs:
   publish:
     name: Build ${{ matrix.name }}
+    if: >-
+      ${{ github.event_name == 'push'
+          || inputs.platform == 'all'
+          || (inputs.platform == 'macos' && startsWith(matrix.dispatch, 'macos-'))
+          || inputs.platform == matrix.dispatch }}
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Windows
+            dispatch: windows
             platform: windows-latest
             args: ""
             targets: ""
           - name: macOS Apple Silicon
-            platform: macos-14
+            dispatch: macos-arm
+            platform: macos-15
             args: "--target aarch64-apple-darwin --config src-tauri/tauri.macos.conf.json"
             targets: "aarch64-apple-darwin"
           - name: macOS Intel
-            platform: macos-13
+            dispatch: macos-intel
+            platform: macos-15-intel
             args: "--target x86_64-apple-darwin --config src-tauri/tauri.macos.conf.json"
             targets: "x86_64-apple-darwin"
 
