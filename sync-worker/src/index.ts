@@ -241,7 +241,12 @@ function normalizeBirthday(raw: unknown, userId: string): BirthdayRow {
     throw new Error('birthday requires id and updated_at')
   }
   const calendar = str(b.calendar) === 'lunar' ? 'lunar' : 'solar'
-  const kind = str(b.kind) === 'anniversary' ? 'anniversary' : 'birthday'
+  // 节日页自定义分组用 `group:<名称>` 承载归属(kind 字段本身已是 TEXT)。
+  // 放行该前缀,否则自定义分组记录同步后会被打回 birthday 丢失分组归属。
+  const rawKind = str(b.kind)
+  const kind = rawKind === 'anniversary' || rawKind.startsWith('group:')
+    ? rawKind.slice(0, 64)
+    : 'birthday'
   const avatar = str(b.avatar).match(/^a[1-5]$/) ? str(b.avatar) : null
   const month = int(b.month, 1, 12, 1)
   // 公历允许 1-31,农历 1-30;按日历类型收紧上界,避免 2 月 31 日这类脏数据。
@@ -1960,14 +1965,22 @@ async function serveR2(
   env: WorkerEnv,
   ctx: ExecutionContext,
 ): Promise<Response> {
+  // 新国际站 tacco.online 的页面/静态资源读 intl/ 前缀;
+  // 安装包(.exe/.dmg)与下载中转两域共用同一份 R2 文件,绝不加前缀。
+  const hostLower = new URL(request.url).hostname.toLowerCase()
+  const isIntl = /^(www\.)?tacco\.online$/.test(hostLower)
   // 下载归因中转优先处理
   if (pathname.toLowerCase().startsWith('/download/')) {
     return handleR2Download(request, pathname, search, env, ctx)
   }
 
-  const key = r2KeyOf(pathname)
+  let key = r2KeyOf(pathname)
   if (!key) {
     return new Response(R2_404_HTML, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } })
+  }
+  const isInstaller = /\.(exe|dmg)$/i.test(key)
+  if (isIntl && !isInstaller && pathname.toLowerCase() !== '/version.json') {
+    key = 'intl/' + key
   }
 
   const ttl = siteCacheTtl(pathname)
@@ -2026,7 +2039,7 @@ async function serveR2(
       const isInstaller = /\.(exe|dmg)$/i.test(key)
       const isAsset = /\.(webp|png|jpe?g|css|js|ico|svg|xml|txt)$/i.test(key)
       if (!isInstaller && !isAsset) {
-        const home = await env.SITE.get('index.html')
+        const home = await env.SITE.get(isIntl ? 'intl/index.html' : 'index.html')
         if (home) {
           const h = baseHeaders()
           h.set('content-type', 'text/html; charset=utf-8')
@@ -2159,6 +2172,11 @@ async function proxySite(
 export default {
   async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext) {
     const url = new URL(request.url)
+    // www.tacco.online 301 归一到主域,避免新旧域重复内容分散权重
+    if (url.hostname.toLowerCase() === 'www.tacco.online') {
+      url.hostname = 'tacco.online'
+      return Response.redirect(url.toString(), 301)
+    }
     // 自定义域名上的非 API 请求 = 下载站/后台/静态资源。
     // 默认读自有 R2(根治平台分享码 403);USE_R2_STATIC=false 时回退旧的回源平台域链路。
     if (!url.pathname.startsWith('/api/')) {

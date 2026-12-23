@@ -10,6 +10,9 @@
 <meta property="og:description" content="日/周/月待办、提醒、计算器、云同步，深度自定义字体与背景。免费下载 Windows 桌面端。" />
 <meta property="og:type" content="website" />
 <meta name="twitter:card" content="summary_large_image" />
+<link rel="canonical" href="https://sync.tuanzhang.site/" />
+<link rel="alternate" hreflang="zh-CN" href="https://sync.tuanzhang.site/" />
+<link rel="alternate" hreflang="en" href="https://tacco.online/" />
 <link rel="icon" type="image/png" href="./favicon.png" />
 <script type="application/ld+json">
 {
@@ -20,7 +23,7 @@
   "applicationCategory": "UtilitiesApplication",
   "applicationSubCategory": "待办事项管理 / 桌面效率工具",
   "operatingSystem": "Windows 10, Windows 11",
-  "softwareVersion": "0.4.89",
+  "softwareVersion": "0.4.90",
   "fileSize": "40MB",
   "inLanguage": "zh-CN",
   "url": "https://sync.tuanzhang.site/",
@@ -184,56 +187,107 @@ button { font-family: inherit; cursor: pointer; }
 .alt-dl a.current { color: var(--primary); border-color: transparent; }
 .alt-dl a.current::after { content: " ·当前"; font-size: 10.5px; opacity: .8; }
 
-/* Hero 显示器动画（沿用 v1 思路，节奏微调） */
-.monitor { position: relative; }
-.monitor::before {
-  content: ""; position: absolute; inset: -24px; z-index: -1; border-radius: 44px;
-  background: linear-gradient(135deg, rgba(29,126,240,.22), rgba(245,158,11,.14));
-  filter: blur(34px);
+/* Hero 显示器演示屏（与国际站 tacco.online 1:1 一致：壁纸 / 便利签 / 桌面图标 / 贴边面板 / 悬停交互） */
+.monitor {
+  --ease-expo: cubic-bezier(.16,1,.3,1);
+  --ease-quart: cubic-bezier(.25,1,.5,1);
+  --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  position: relative; isolation: isolate; padding: clamp(10px,1.1vw,15px); margin-bottom:58px;
+  border-radius:20px; background:linear-gradient(155deg,#333d4e,#151b26 60%,#0d121b);
+  box-shadow:0 1px 0 rgba(255,255,255,.14) inset, 0 30px 60px -18px rgba(20,30,55,.45), 0 8px 22px rgba(20,30,55,.2);
 }
-.screen {
-  border-radius: 22px; background: #101319; padding: 10px;
-  box-shadow: var(--shadow-lg), 0 0 0 1px rgba(15,23,42,.08);
-}
-.screen-inner { position: relative; aspect-ratio: 3/2; border-radius: 14px; overflow: hidden; }
-.screen-inner > img.wallpaper { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.desktop-icon {
-  position: absolute; left: 12px; top: 12px; z-index: 5;
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
-  color: #fff; width: 60px; text-align: center;
-}
-.desktop-icon img { width: 40px; height: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,.4); }
-.desktop-icon span { font-size: 10px; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
-.demo-panel {
-  position: absolute; right: 0; top: 0; z-index: 10; height: calc(100% - 40px);
-  transform: translateX(103%);
-  animation: dock 13s ease-in-out infinite; will-change: transform;
-}
-/* 贴边把手：对齐线上真实把手——白色圆角小凸台 + 左侧收起箭头 */
-.panel-handle {
-  position: absolute; left: -20px; top: 50%; transform: translateY(-50%);
-  width: 20px; height: 44px; border-radius: 11px 0 0 11px;
-  background: #fff; color: #7a8494;
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: -2px 2px 8px rgba(15,23,42,.18), inset 0 0 0 1px rgba(15,23,42,.05);
-}
-.panel-handle svg { width: 11px; height: 11px; display: block; }
-@keyframes dock {
-  0%, 8%   { transform: translateX(103%); }
-  22%, 58% { transform: translateX(0); }
-  74%, 100%{ transform: translateX(103%); }
-}
-.demo-panel img { height: 100%; width: auto; border-radius: 12px 0 0 12px; box-shadow: -14px 8px 40px rgba(0,0,0,.4); }
-.taskbar {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; height: 40px;
-  display: flex; align-items: center; padding: 0 14px;
-  background: rgba(255,255,255,.72); backdrop-filter: blur(10px);
-  border-top: 1px solid rgba(255,255,255,.5);
-}
-.taskbar .ticons { display: flex; align-items: center; gap: 14px; color: #475569; font-size: 15px; }
-.taskbar .clock { margin-left: auto; text-align: right; color: #475569; font-size: 10px; line-height: 1.25; font-weight: 700; }
-.monitor-stand { margin: 0 auto; height: 44px; width: 96px; background: linear-gradient(#cbd5e1, #94a3b8); clip-path: polygon(18% 0, 82% 0, 100% 100%, 0 100%); }
-.monitor-base { margin: 0 auto; height: 9px; width: 200px; border-radius: 50%; background: linear-gradient(#cbd5e1, #64748b); box-shadow: 0 10px 22px rgba(15,23,42,.3); }
+/* monitor neck + base */
+.monitor::before{ content:""; position:absolute; left:50%; top:100%; width:104px; height:42px;
+  transform:translateX(-50%); background:linear-gradient(#aab5c6,#5c6878);
+  clip-path:polygon(32% 0,68% 0,100% 100%,0 100%); z-index:-1 }
+.monitor::after{ content:""; position:absolute; left:50%; top:calc(100% + 39px); width:224px; height:13px;
+  transform:translateX(-50%); border-radius:50%; background:linear-gradient(#d3dbe8,#6b7688);
+  box-shadow:0 16px 26px rgba(20,30,55,.3); z-index:-1 }
+.screen{ position:relative; aspect-ratio:3/2; border-radius:9px; overflow:hidden; --panel-w:clamp(198px,48%,230px);
+  background:#0f1626; box-shadow:0 0 0 1px rgba(255,255,255,.08) inset; outline:none }
+.screen .wall{ position:absolute; inset:0; overflow:hidden }
+.screen .wall img{ width:100%; height:100%; object-fit:cover; object-position:left center; display:block }
+/* right-edge handle (the real dock handle) */
+.handle{ position:absolute; right:0; top:44%; z-index:20; width:22px; height:52px; cursor:pointer;
+  background:#fff; border-radius:11px 0 0 11px; display:grid; place-items:center;
+  box-shadow:-3px 3px 12px rgba(8,15,28,.16); transition:transform .72s var(--ease-expo) }
+.handle svg{ width:11px; height:11px; color:#8993a4 }
+.monitor:hover .handle, .monitor:focus-within .handle, .screen.peek .handle{ transform:translateX(var(--panel-w)) }
+/* REAL tool panel — docked right, slides in from the right edge */
+.panel{ position:absolute; right:0; top:0; bottom:0; width:var(--panel-w); z-index:14;
+  background:#f7f9fc; color:#1b2330; display:flex; flex-direction:column;
+  transform:translateX(100%); transition:transform .72s var(--ease-expo);
+  box-shadow:-14px 0 34px rgba(8,15,28,.22); border-left:1px solid rgba(29,126,240,.18) }
+.monitor:hover .panel, .monitor:focus-within .panel, .screen.peek .panel{ transform:translateX(0) }
+/* panel header */
+.p-head{ display:flex; align-items:center; gap:6px; padding:10px 9px 8px; background:#fff; border-bottom:1px solid #eef1f6 }
+.p-head img{ width:19px; height:19px; border-radius:6px }
+.p-head b{ font-size:.86rem; font-weight:800; letter-spacing:-.02em; color:#111827 }
+.p-actions{ margin-left:auto; display:flex; gap:4px; color:#98a2b1 }
+.p-actions svg{ width:10px; height:10px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round }
+.p-actions svg circle{ fill:none }
+/* tabs row */
+.p-tabs{ display:flex; gap:3px; margin:9px 11px 8px; padding:3px; background:#eef1f6; border-radius:9px }
+.p-tabs span{ flex:1; text-align:center; font-size:.62rem; font-weight:600; color:#7a8494; padding:5px 2px; border-radius:7px; white-space:nowrap }
+.p-tabs span.on{ background:#151b26; color:#fff; box-shadow:0 2px 5px rgba(8,15,28,.22) }
+/* date strip */
+.p-dates{ display:flex; gap:4px; margin:0 11px 9px }
+.p-dates .d{ flex:1; text-align:center; padding:6px 1px 5px; background:#fff; border:1px solid #e9edf3; border-radius:8px; line-height:1.25 }
+.p-dates .d b{ display:block; font-size:.6rem; color:#3b4555 }
+.p-dates .d small{ display:block; font-size:.52rem; color:#9aa4b2 }
+.p-dates .d i{ display:block; width:4px; height:4px; border-radius:50%; background:#f04438; margin:3px auto 0 }
+.p-dates .d.on{ background:#151b26; border-color:#151b26 }
+.p-dates .d.on b, .p-dates .d.on small{ color:#fff }
+/* section title */
+.p-sec{ padding:0 12px 7px; font-size:.62rem; color:#8a93a1 }
+.p-sec b{ color:#1b2330; font-size:.7rem; font-weight:700 }
+/* task cards */
+.p-list{ flex:1; overflow:hidden; padding:0 11px; display:flex; flex-direction:column; gap:6px }
+.tcard{ background:#fff; border:1px solid #eceff4; border-radius:9px; padding:8px 9px; box-shadow:0 1px 3px rgba(16,24,40,.03) }
+.trow{ display:flex; align-items:flex-start; gap:7px }
+.tick{ width:13px; height:13px; border:1.4px solid #c4ccd8; border-radius:50%; flex:none; margin-top:1px; position:relative }
+.tcard.done .tick{ border-color:#12b76a; background:#12b76a }
+.tcard.done .tick::after{ content:""; position:absolute; left:3px; top:1px; width:4px; height:7px; border:solid #fff; border-width:0 1.6px 1.6px 0; transform:rotate(42deg) }
+.tcard.done .ttext{ color:#aeb6c2; text-decoration:line-through }
+.ttext{ flex:1; font-size:.63rem; line-height:1.4; color:#2a3442; font-weight:500 }
+.tmeta{ font-size:.55rem; color:#98a2b1; margin-top:4px; display:flex; align-items:center; gap:5px }
+.pin{ background:#fef3f2; color:#f04438; padding:1px 5px; border-radius:4px; font-weight:700 }
+.top-opts{ display:flex; gap:6px; color:#b6bec9; font-size:.7rem; flex:none }
+.tchild{ margin:6px 0 0 20px; padding-left:8px; border-left:1px solid #e6eaf0; display:flex; align-items:center; gap:6px }
+.tchild .tick{ width:11px; height:11px }
+.tchild .ttext{ color:#8a93a1; font-size:.59rem }
+/* add button */
+.p-add{ margin:9px 11px 11px; text-align:center }
+.p-add span{ display:inline-block; background:#151b26; color:#fff; font-size:.63rem; font-weight:600;
+  padding:7px 18px; border-radius:100px; box-shadow:0 3px 8px rgba(8,15,28,.2) }
+/* desktop shortcut icons + sticky notes inside the demo screen */
+.desk-icons{ position:absolute; left:2.4%; top:7%; z-index:4; display:flex; flex-direction:column; gap:clamp(5px,1vw,11px) }
+.desk-ic{ width:clamp(42px,7.5%,56px); text-align:center; color:#fff; text-shadow:0 1px 3px rgba(0,0,0,.6);
+  font:600 clamp(7px,.72vw,9px)/1.25 "PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif }
+.desk-ic img{ width:clamp(25px,4.4vw,33px); height:clamp(25px,4.4vw,33px); border-radius:8px;
+  margin:0 auto 3px; display:block; box-shadow:0 3px 9px rgba(0,0,0,.3) }
+.dib{ width:clamp(25px,4.4vw,33px); height:clamp(25px,4.4vw,33px); border-radius:8px; margin:0 auto 3px;
+  display:grid; place-items:center; color:#fff; font-size:clamp(13px,1.8vw,17px); box-shadow:0 3px 9px rgba(0,0,0,.3) }
+.dib-1{ background:linear-gradient(145deg,#3b95f5,#1565c8) }
+.dib-2{ background:linear-gradient(145deg,#ffc83d,#f59e0b) }
+.dib-3{ background:linear-gradient(145deg,#9b8cf8,#6d5ce7) }
+.stickies{ position:absolute; inset:0; z-index:5; pointer-events:none }
+.sticky{ position:absolute; width:clamp(66px,12%,104px); aspect-ratio:1/1; padding:13% 10% 0; border-radius:2px;
+  box-shadow:0 9px 18px rgba(0,0,0,.3), inset 0 -8px 14px rgba(0,0,0,.05) }
+.sticky::before{ content:""; position:absolute; left:50%; top:-5px; width:11px; height:11px;
+  transform:translateX(-50%); border-radius:50%; background:#e5484d; box-shadow:0 2px 3px rgba(0,0,0,.28) }
+.sticky i{ display:block; height:2px; border-radius:2px; margin-bottom:6px; background:rgba(80,60,10,.26) }
+.sticky i:nth-child(2){ width:84% } .sticky i:nth-child(3){ width:68% }
+.s1{ left:31%; top:18%; transform:rotate(-6deg); background:linear-gradient(150deg,#fff3b0,#ffe27a); color:#8a6d1f }
+.s2{ left:46%; top:33%; transform:rotate(5deg); background:linear-gradient(150deg,#c9f1ff,#8fd8f5); color:#1c6b86 }
+.s3{ left:29%; top:55%; transform:rotate(-3deg); background:linear-gradient(150deg,#ffd9e2,#ffb3c6); color:#9c3b57 }
+.hint{ position:absolute; right:30px; bottom:38px; z-index:16; font:600 .72rem var(--mono); color:#1d2939;
+  background:rgba(255,255,255,.9); padding:5px 10px; border-radius:100px;
+  display:flex; align-items:center; gap:.4rem; box-shadow:0 4px 14px rgba(8,15,28,.14);
+  transition:opacity .4s var(--ease-quart) }
+.monitor:hover .hint{ opacity:0 }
+.hint .arrow{ animation:nudge 2.4s var(--ease-quart) infinite }
+@keyframes nudge{ 0%,100%{ transform:translateX(0) } 50%{ transform:translateX(5px) } }
 @media (max-width: 980px) { .hero-grid { grid-template-columns: 1fr; } .hero { padding-top: 100px; } }
 
 /* ============ 功能轮播（核心区块） ============ */
@@ -541,13 +595,14 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
 
 /* 每个功能的主题色（通过 --accent-strong 等变量注入 slide） */
 @media (prefers-reduced-motion: reduce) {
-  .demo-panel { animation: none; transform: translateX(0); }
+  .panel, .handle { transition: none; }
+  .hint, .hint .arrow { transition: none; animation: none; }
   .fx-slide { transition: opacity .3s; }
   .float-chip { animation: none; }
 }
 </style>
 <script src="./assets/i18n/common.js"></script>
-<script src="./assets/i18n/index.js"></script>
+<script src="./assets/i18n/index.js?v=2"></script>
 <script src="./assets/site-i18n.js"></script>
 </head>
 <body>
@@ -556,7 +611,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
 <header class="nav">
   <div class="wrap nav-inner">
     <a href="#top" class="brand">
-      <img src="./assets/logo.webp?v=0.4.89" alt="Tacco 图标" data-i18n-alt="index.brand.imgAlt" />
+      <img src="./assets/logo.webp?v=0.4.90" alt="Tacco 图标" data-i18n-alt="index.brand.imgAlt" />
       <span>Tacco</span>
     </a>
     <nav class="nav-links" aria-label="主导航">
@@ -577,7 +632,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
 <section class="hero" id="top">
   <div class="wrap hero-grid">
     <div>
-      <span class="hero-badge"><span class="dot"></span><span id="osBadge">v0.4.89 · Windows 版</span></span>
+      <span class="hero-badge"><span class="dot"></span><span id="osBadge">v0.4.90 · Windows 版</span></span>
       <h1 data-i18n-html="index.hero.h1"><span class="h1-kicker">Tacco · Windows 贴边待办栏</span>待办事项，<br />就该<span class="grad">贴在屏幕边缘</span>。</h1>
       <p class="lead" data-i18n-html="index.hero.lead">
         Tacco 是一条藏在屏幕右缘的极简待办栏：平时只占一条细边，<b>几乎不占任何桌面空间</b>，
@@ -598,26 +653,59 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
       </div>
     </div>
 
-    <div class="monitor">
+    <div class="monitor" tabindex="0">
       <div class="screen">
-        <div class="screen-inner">
-          <img class="wallpaper" src="./assets/wallpaper.webp?v=0.4.89" alt="" />
-          <div class="desktop-icon"><img src="./assets/logo.webp?v=0.4.89" alt="" /><span>Tacco</span></div>
-          <div class="demo-panel">
-            <span class="panel-handle" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-6 7 6 7"/></svg></span>
-            <img src="./assets/panel-crop.webp?v=0.4.89" alt="Tacco 待办栏贴边展开演示" data-i18n-alt="index.hero.demoAlt" />
-          </div>
-          <div class="taskbar">
-            <div class="ticons">
-              <span>⊞</span><span>🔍</span><span>📁</span><span>🌐</span>
-              <img src="./assets/logo.webp?v=0.4.89" alt="" style="width:17px;height:17px;border-radius:4px" />
-            </div>
-            <div class="clock">16:40<br />2026/10/26</div>
-          </div>
+        <div class="wall"><img src="./assets/wallpaper-hero.webp?v=1" alt="" /></div>
+        <div class="desk-icons" aria-hidden="true">
+          <div class="desk-ic"><img src="./assets/logo.webp?v=0.4.90" alt="" /><span>Tacco</span></div>
+          <div class="desk-ic"><span class="dib dib-1">&#9744;</span><span data-i18n="index.demo.icon2">待办</span></div>
+          <div class="desk-ic"><span class="dib dib-2">&#9998;</span><span data-i18n="index.demo.icon3">便利签</span></div>
+          <div class="desk-ic"><span class="dib dib-3">&#9635;</span><span data-i18n="index.demo.icon4">截图</span></div>
         </div>
+        <div class="stickies" aria-hidden="true">
+          <div class="sticky s1"><i></i><i></i><i></i><i></i></div>
+          <div class="sticky s2"><i></i><i></i><i></i></div>
+          <div class="sticky s3"><i></i><i></i><i></i></div>
+        </div>
+        <div class="handle" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></div>
+        <div class="panel" aria-label="Tacco 贴边待办栏演示" data-i18n-aria-label="index.hero.demoAlt">
+          <div class="p-head"><img src="./assets/logo.webp" alt="" /><b>Tacco</b><span class="p-actions">
+            <svg viewBox="0 0 24 24"><path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3"/></svg>
+            <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h4M9 12h7M9 16h7"/></svg>
+            <svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>
+            <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>
+            <svg viewBox="0 0 24 24"><path d="M5 4h6a3 3 0 013 3v13a3 3 0 00-3-3H5zM19 4h-6a3 3 0 00-3 3v13a3 3 0 013-3h6z"/></svg>
+            <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2.2 2.2M16.8 16.8L19 19M19 5l-2.2 2.2M7.2 16.8L5 19"/></svg>
+          </span></div>
+          <div class="p-tabs"><span class="on" data-i18n="index.demo.tab1">日</span><span data-i18n="index.demo.tab2">周</span><span data-i18n="index.demo.tab3">月</span><span data-i18n="index.demo.tab4">日期</span></div>
+          <div class="p-dates">
+            <div class="d"><b>12/10</b><small data-i18n="index.demo.d1">周四</small></div>
+            <div class="d"><b>12/11</b><small data-i18n="index.demo.d2">周五</small></div>
+            <div class="d on"><b>12/12</b><small data-i18n="index.demo.d3">周六</small><i></i></div>
+            <div class="d"><b>12/13</b><small data-i18n="index.demo.d4">周日</small><i></i></div>
+            <div class="d"><b>12/14</b><small data-i18n="index.demo.d5">周一</small><i></i></div>
+            <div class="d"><b>12/15</b><small data-i18n="index.demo.d6">周二</small></div>
+          </div>
+          <div class="p-sec" data-i18n-html="index.demo.sec"><b>12月12日 周六</b> · 3 项</div>
+          <div class="p-list">
+            <div class="tcard">
+              <div class="trow"><span class="tick"></span><span class="ttext" data-i18n="index.demo.task1">完成下周一新同事的入职文档</span><span class="top-opts">+ &#9881;</span></div>
+              <div class="tmeta"><span>&#9200;</span><span class="pin" data-i18n="index.demo.pin">置顶</span></div>
+            </div>
+            <div class="tcard">
+              <div class="trow"><span class="tick"></span><span class="ttext" data-i18n="index.demo.task2">准备领导会议用的月度绩效报告</span><span class="top-opts">+ &#9881;</span></div>
+              <div class="tmeta"><span>&#9200;</span><span>12-11 20:00</span></div>
+              <div class="tchild"><span class="tick"></span><span class="ttext" data-i18n="index.demo.task3">从看板拉取销售数据</span><span class="top-opts">+ &#9881;</span></div>
+            </div>
+            <div class="tcard done">
+              <div class="trow"><span class="tick"></span><span class="ttext" data-i18n="index.demo.task4">跟设计团队确认新版落地页设计稿</span><span class="top-opts">+ &#9881;</span></div>
+            </div>
+          </div>
+          <div class="p-add"><span data-i18n="index.demo.add">+ &nbsp;添加待办</span></div>
+        </div>
+        <div class="hint" data-i18n-html="index.demo.hint">悬停边缘 <span class="arrow">&rarr;</span></div>
       </div>
-      <div class="monitor-stand"></div>
-      <div class="monitor-base"></div>
     </div>
   </div>
 </section>
@@ -669,7 +757,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
             </div>
             <div class="fx-shot">
               <div class="fx-shot-frame crop">
-                <img src="./assets/shot-01-todo.webp?v=0.4.89" alt="待办事项首页截图" loading="lazy" data-i18n-alt="index.s1.imgAlt" />
+                <img src="./assets/shot-01-todo.webp?v=0.4.90" alt="待办事项首页截图" loading="lazy" data-i18n-alt="index.s1.imgAlt" />
               </div>
               <span class="float-chip fc1"><span class="fc-dot"></span><span data-i18n="index.s1.chip1">⏰ 到点提醒弹窗</span></span>
               <span class="float-chip fc2"><span class="fc-dot"></span><span data-i18n="index.s1.chip2">今日进度条</span></span>
@@ -698,7 +786,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
             </div>
             <div class="fx-shot">
               <div class="fx-shot-frame crop">
-                <img src="./assets/shot-02-birthday.webp?v=0.4.89" alt="生日与纪念日记录截图" loading="lazy" data-i18n-alt="index.s2.imgAlt" />
+                <img src="./assets/shot-02-birthday.webp?v=0.4.90" alt="生日与纪念日记录截图" loading="lazy" data-i18n-alt="index.s2.imgAlt" />
               </div>
               <span class="float-chip fc1"><span class="fc-dot"></span><span data-i18n="index.s2.chip1">🎂 倒计时高亮</span></span>
               <span class="float-chip fc2"><span class="fc-dot"></span><span data-i18n="index.s2.chip2">农历 / 公历切换</span></span>
@@ -727,7 +815,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
             </div>
             <div class="fx-shot">
               <div class="fx-shot-frame full" style="--shot-w:504px;--ar:1024/550">
-                <img src="./assets/shot-09-clothesline.jpg?v=0.4.89" alt="Tacco 晾衣绳：屏幕顶部的木绳夹着便签、灵感随笔、截图、倒计时、万年历与番茄钟卡片" loading="lazy" data-i18n-alt="index.s9.imgAlt" />
+                <img src="./assets/shot-09-clothesline.jpg?v=0.4.90" alt="Tacco 晾衣绳：屏幕顶部的木绳夹着便签、灵感随笔、截图、倒计时、万年历与番茄钟卡片" loading="lazy" data-i18n-alt="index.s9.imgAlt" />
               </div>
             </div>
           </div>
@@ -754,7 +842,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
             </div>
             <div class="fx-shot">
               <div class="fx-shot-frame crop">
-                <img src="./assets/shot-03-calculator.webp?v=0.4.89" alt="内置计算器截图" loading="lazy" data-i18n-alt="index.s3.imgAlt" />
+                <img src="./assets/shot-03-calculator.webp?v=0.4.90" alt="内置计算器截图" loading="lazy" data-i18n-alt="index.s3.imgAlt" />
               </div>
               <span class="float-chip fc1"><span class="fc-dot"></span><span data-i18n="index.s3.chip1">💱 实时汇率</span></span>
               <span class="float-chip fc2"><span class="fc-dot"></span><span data-i18n="index.s3.chip2">键盘直达</span></span>
@@ -783,7 +871,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
             </div>
             <div class="fx-shot">
               <div class="fx-shot-frame crop">
-                <img src="./assets/shot-04-huangli.webp?v=0.4.89" alt="万年历截图" loading="lazy" data-i18n-alt="index.s4.imgAlt" />
+                <img src="./assets/shot-04-huangli.webp?v=0.4.90" alt="万年历截图" loading="lazy" data-i18n-alt="index.s4.imgAlt" />
               </div>
               <span class="float-chip fc1"><span class="fc-dot"></span><span data-i18n="index.s4.chip1">🗓 休/班角标</span></span>
               <span class="float-chip fc2"><span class="fc-dot"></span><span data-i18n="index.s4.chip2">每日宜忌</span></span>
@@ -812,7 +900,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
             </div>
             <div class="fx-shot">
               <div class="fx-shot-frame crop">
-                <img src="./assets/shot-05-salary.webp?v=0.4.89" alt="牛马计薪器截图" loading="lazy" data-i18n-alt="index.s5.imgAlt" />
+                <img src="./assets/shot-05-salary.webp?v=0.4.90" alt="牛马计薪器截图" loading="lazy" data-i18n-alt="index.s5.imgAlt" />
               </div>
               <span class="float-chip fc1"><span class="fc-dot"></span><span data-i18n="index.s5.chip1">💰 今日已赚实时滚动</span></span>
               <span class="float-chip fc2"><span class="fc-dot"></span><span data-i18n="index.s5.chip2">🖥 桌面组件</span></span>
@@ -841,7 +929,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
             </div>
             <div class="fx-shot">
               <div class="fx-shot-frame full" style="--shot-w:504px;--ar:1020/913">
-                <img src="./assets/shot-06-screenshot.webp?v=0.4.89" alt="Tacco 截图：圈选区域后带标注工具条，可直接贴图或保存" loading="lazy" data-i18n-alt="index.s6.imgAlt" />
+                <img src="./assets/shot-06-screenshot.webp?v=0.4.90" alt="Tacco 截图：圈选区域后带标注工具条，可直接贴图或保存" loading="lazy" data-i18n-alt="index.s6.imgAlt" />
               </div>
             </div>
           </div>
@@ -868,7 +956,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
             </div>
             <div class="fx-shot">
               <div class="fx-shot-frame full" style="--shot-w:504px;--ar:714/603">
-                <img src="./assets/shot-07-notes.webp?v=0.4.89" alt="Tacco 便利签：桌面上并排贴着的黄色与绿色便签" loading="lazy" data-i18n-alt="index.s7.imgAlt" />
+                <img src="./assets/shot-07-notes.webp?v=0.4.90" alt="Tacco 便利签：桌面上并排贴着的黄色与绿色便签" loading="lazy" data-i18n-alt="index.s7.imgAlt" />
               </div>
             </div>
           </div>
@@ -895,7 +983,7 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
             </div>
             <div class="fx-shot">
               <div class="fx-shot-frame full" style="--shot-w:432px;--ar:665/861">
-                <img src="./assets/shot-08-clipboard.webp?v=0.4.89" alt="Tacco 剪贴板历史：搜索框、多条复制记录与快捷回贴编号" loading="lazy" data-i18n-alt="index.s8.imgAlt" />
+                <img src="./assets/shot-08-clipboard.webp?v=0.4.90" alt="Tacco 剪贴板历史：搜索框、多条复制记录与快捷回贴编号" loading="lazy" data-i18n-alt="index.s8.imgAlt" />
               </div>
             </div>
           </div>
@@ -913,9 +1001,9 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
 <section class="install" id="install">
   <div class="wrap">
     <div class="install-card">
-      <img class="applogo" src="./assets/logo.webp?v=0.4.89" alt="Tacco 图标" data-i18n-alt="index.brand.imgAlt" />
+      <img class="applogo" src="./assets/logo.webp?v=0.4.90" alt="Tacco 图标" data-i18n-alt="index.brand.imgAlt" />
       <h2 id="installTitle" data-i18n="index.install.title">下载 Tacco Windows 安装包并安装到电脑</h2>
-      <p class="ver" id="installVer">Windows 10 / 11 · 64 位 · 约 40 MB · v0.4.89 · 免费下载</p>
+      <p class="ver" id="installVer">Windows 10 / 11 · 64 位 · 约 40 MB · v0.4.90 · 免费下载</p>
       <div class="hero-cta" style="justify-content:center;margin-top:28px;">
         <a href="./Tacco-setup.exe" class="btn-download" id="installDownload">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
@@ -973,9 +1061,9 @@ footer .f-copy { margin-top: 8px; font-size: 12px; color: var(--faint); }
 <!-- ================= 页脚 ================= -->
 <footer>
   <div class="wrap">
-    <a href="#top" class="f-brand"><img src="./assets/logo.webp?v=0.4.89" alt="Tacco" /><span>Tacco</span></a>
+    <a href="#top" class="f-brand"><img src="./assets/logo.webp?v=0.4.90" alt="Tacco" /><span>Tacco</span></a>
     <p class="f-slogan" data-i18n="index.foot.slogan">本地优先的桌面效率工具 · 让重要的事，贴在看得见的地方</p>
-    <p class="f-nav"><a href="./features.html" data-i18n="index.foot.nav1">功能详解</a> · <a href="./compare.html" data-i18n="index.foot.nav2">横向对比</a> · <a href="./faq.html" data-i18n="index.foot.nav3">常见问题</a> · <a href="./changelog.html" data-i18n="index.foot.nav4">更新日志</a> · <a href="./terms.html" data-i18n="index.foot.nav5">服务条款</a> · <a href="./privacy.html" data-i18n="index.foot.nav6">隐私协议</a></p>
+    <p class="f-nav"><a href="./features.html" data-i18n="index.foot.nav1">功能详解</a> · <a href="./compare.html" data-i18n="index.foot.nav2">横向对比</a> · <a href="./faq.html" data-i18n="index.foot.nav3">常见问题</a> · <a href="./changelog.html" data-i18n="index.foot.nav4">更新日志</a> · <a href="./terms.html" data-i18n="index.foot.nav5">服务条款</a> · <a href="./privacy.html" data-i18n="index.foot.nav6">隐私协议</a> · <a href="https://tacco.online/" hreflang="en">English</a></p>
     <p class="f-copy">© <span id="fYear">2026</span> Tacco. All rights reserved.</p>
   </div>
 </footer>
@@ -1000,7 +1088,7 @@ document.getElementById('themeToggle').addEventListener('click', () => {
      dmg 文件名按 version.json 的版本号动态拼接。
      说明:dmg 自托管在本下载站(与安装包同目录),文件名按 VER 动态拼接。
      若改回指向 GitHub Release 直链,把 DMG_BASE 改为 'https://github.com/Sam5201-ai/todobar/releases/download/v'+VER+'/' 即可。 */
-  let VER = '0.4.89';
+  let VER = '0.4.90';
   let currentKey = null;
   const DMG_BASE = './';
 

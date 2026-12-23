@@ -694,6 +694,32 @@ const zhCN = {
   'birthday.notePlaceholderAnniv': '这一天的意义、想怎么过…',
   'birthday.deleteRecord': '删除记录',
 
+  // —— 节日页自定义分组 ——
+  'occasion.manage': '管理分组',
+  'occasion.manageHint': '自定义分组用于记录每年重复的事项,如保险缴费、会员到期。',
+  'occasion.customEmpty': '这个分组还没有事项,点下方「添加节日」选择此分组添加。',
+  'occasion.noGroups': '还没有自定义分组,在下方输入名称即可新建。',
+  'occasion.nameExists': '分组名称不能为空或与其他分组重复。',
+  'occasion.newGroup': '新建分组',
+  'occasion.namePlaceholder': '如:保险缴费、会员到期',
+  'occasion.create': '创建',
+  'occasion.addItem': '添加事项',
+  'occasion.rename': '重命名',
+  'occasion.moveUp': '上移',
+  'occasion.moveDown': '下移',
+  'occasion.delete': '删除分组',
+  'occasion.deleteNonEmpty': '分组下还有事项,请先删除事项再删除分组。',
+  'occasion.addInGroup': '在「{name}」添加事项',
+  'occasion.editInGroup': '编辑「{name}」事项',
+  // —— 通用「添加节日」入口(弹窗内选分组) ——
+  'occasion.addFestival': '添加节日',
+  'occasion.groupLabel': '归属分组',
+  'occasion.iconLabel': '分组图标',
+  'occasion.festivalHint': '请填写事项名称与日期',
+  'occasion.festivalNameLabel': '事项名称',
+  'occasion.festivalNamePlaceholder': '如:保险缴费、会员到期、体检预约',
+  'occasion.festivalNotePlaceholder': '备注说明（可选）',
+
   // —— 首页更新提示(UpdateNoticeSheet) ——
   'updateNotice.aria': '发现新版本',
   'updateNotice.title': '发现新版本 v{version}',

@@ -21,6 +21,11 @@ import {
 } from './chat'
 import { loadAccount } from './account'
 
+// 客服弹窗轮询节奏:活跃期(刚发/刚收消息 1 分钟内)快速拉取,其余低频兜底。
+const CHAT_FAST_POLL_MS = 3_000
+const CHAT_IDLE_POLL_MS = 10_000
+const CHAT_ACTIVE_WINDOW_MS = 60_000
+
 function timeOf(iso: string): string {
   try {
     return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -45,6 +50,7 @@ export default function ChatPanel({ onRead }: { onRead?: () => void }) {
   const listRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const aliveRef = useRef(true)
+  const lastActiveRef = useRef(Date.now())
   const dragDepthRef = useRef(0)
   const onReadRef = useRef(onRead)
   onReadRef.current = onRead
@@ -56,14 +62,16 @@ export default function ChatPanel({ onRead }: { onRead?: () => void }) {
     }
   }, [])
 
-  // 打开即清零未读,并启动 3 秒轮询(关闭即卸载,不常驻耗电)
+  // 打开即清零未读,并启动自适应轮询(关闭即卸载,不常驻耗电)
   useEffect(() => {
     let first = true
+    let timer: number | undefined
     const tick = async () => {
       try {
         const res = await pollChat(sinceRef.current)
         if (!aliveRef.current) return
         if (res.messages.length) {
+          lastActiveRef.current = Date.now()
           sinceRef.current = res.messages[res.messages.length - 1].id
           setMessages((prev) => {
             const known = new Set(prev.map((m) => m.id))
@@ -80,11 +88,19 @@ export default function ChatPanel({ onRead }: { onRead?: () => void }) {
         if (!aliveRef.current) return
         setLoading(false)
         if (first) setError(e instanceof Error ? e.message : t('chat.loadFail'))
+      } finally {
+        scheduleNext()
       }
     }
+    const scheduleNext = () => {
+      if (!aliveRef.current) return
+      const fast = Date.now() - lastActiveRef.current < CHAT_ACTIVE_WINDOW_MS
+      timer = window.setTimeout(() => void tick(), fast ? CHAT_FAST_POLL_MS : CHAT_IDLE_POLL_MS)
+    }
     void tick()
-    const timer = window.setInterval(() => void tick(), 3000)
-    return () => window.clearInterval(timer)
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
   }, [t])
 
   useEffect(() => {
@@ -100,6 +116,7 @@ export default function ChatPanel({ onRead }: { onRead?: () => void }) {
   }, [messages])
 
   const pushMessage = (m: ChatMessage) => {
+    lastActiveRef.current = Date.now()
     sinceRef.current = Math.max(sinceRef.current, m.id)
     setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]))
   }

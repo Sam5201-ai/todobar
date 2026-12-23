@@ -85,8 +85,8 @@ export interface TaskList {
 
 export type CalendarKind = 'solar' | 'lunar'
 
-/** 记录类型:生日(人) / 纪念日(事件)。 */
-export type OccasionKind = 'birthday' | 'anniversary'
+/** 记录类型:生日(人) / 纪念日(事件) / 自定义分组(`group:<名称>`)。 */
+export type OccasionKind = 'birthday' | 'anniversary' | `group:${string}`
 
 export interface Birthday {
   id: string

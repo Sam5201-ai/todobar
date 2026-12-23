@@ -1,5 +1,5 @@
 {
-  "version": "0.4.89",
-  "url": "https://sync.tuanzhang.site/Tacco-setup.exe?v=0.4.89",
-  "notes": "0.4.89 更新：启动体验优化。修复部分 Windows 10 电脑上双击打开时出现的管理员弹窗或闪退问题，提升启动稳定性。"
+  "version": "0.4.90",
+  "url": "https://sync.tuanzhang.site/Tacco-setup.exe?v=0.4.90",
+  "notes": "0.4.90 更新：节日页面新增自定义分组功能。1、支持自定义添加新的分组，自定义分组用于记录每年重复的事项,如保险缴费、会员到期。"
 }

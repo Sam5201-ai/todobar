@@ -665,6 +665,32 @@ const ja: Record<LocaleKey, string> = {
   'birthday.notePlaceholderAnniv': 'この日の意味、過ごし方…',
   'birthday.deleteRecord': '記録を削除',
 
+  // —— 記念日ページのカスタムグループ ——
+  'occasion.manage': 'グループ管理',
+  'occasion.manageHint': '保険料や会員更新など、毎年繰り返す予定をグループで管理します。',
+  'occasion.customEmpty': 'このグループにはまだ項目がありません。下の「イベントを追加」からこのグループを選んで追加してください。',
+  'occasion.noGroups': 'カスタムグループはまだありません。下に名前を入力して作成できます。',
+  'occasion.nameExists': '名前は空にできません。他のグループと重複してもいけません。',
+  'occasion.newGroup': '新しいグループ',
+  'occasion.namePlaceholder': '例:保険料、会員更新',
+  'occasion.create': '作成',
+  'occasion.addItem': '項目を追加',
+  'occasion.rename': '名前を変更',
+  'occasion.moveUp': '上へ移動',
+  'occasion.moveDown': '下へ移動',
+  'occasion.delete': 'グループを削除',
+  'occasion.deleteNonEmpty': 'このグループにはまだ項目があります。先に項目を削除してください。',
+  'occasion.addInGroup': '「{name}」に項目を追加',
+  'occasion.editInGroup': '「{name}」の項目を編集',
+  // —— 共通「イベントを追加」入口(シート内でグループ選択) ——
+  'occasion.addFestival': 'イベントを追加',
+  'occasion.groupLabel': '所属グループ',
+  'occasion.iconLabel': 'グループアイコン',
+  'occasion.festivalHint': '項目名と日付を入力してください',
+  'occasion.festivalNameLabel': '項目名',
+  'occasion.festivalNamePlaceholder': '例:保険料、会員更新、健康診断',
+  'occasion.festivalNotePlaceholder': 'メモ（任意）',
+
   // —— 更新のお知らせ(UpdateNoticeSheet) ——
   'updateNotice.aria': '新しいバージョン',
   'updateNotice.title': '新しいバージョン v{version}',

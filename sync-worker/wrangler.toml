@@ -6,7 +6,9 @@ workers_dev = true
 # 自定义域名(Worker Custom Domain)。必须列全,否则 wrangler deploy 对账时会删掉未在 toml 声明的域名。
 routes = [
   { pattern = "sync.tuanzhang.site", custom_domain = true },
-  { pattern = "todobar.tuanzhang.site", custom_domain = true }
+  { pattern = "todobar.tuanzhang.site", custom_domain = true },
+  { pattern = "tacco.online/*", zone_id = "9f41de6d6d0359e0ebc0f20495b5cff7" },
+  { pattern = "www.tacco.online/*", zone_id = "9f41de6d6d0359e0ebc0f20495b5cff7" }
 ]
 
 # 静态令牌（个人工具足够）。多设备用同一令牌；要按设备吊销再换 KV 方案。

@@ -2,11 +2,14 @@ import {
   ArrowLeft,
   Archive,
   BookOpen,
+  Briefcase,
   Cake,
   Calculator,
   Camera,
+  Car,
   ChevronUp,
   ClipboardList,
+  Coffee,
   Coins,
   Check,
   ChevronDown,
@@ -15,18 +18,25 @@ import {
   Circle,
   Ellipsis,
   Gift,
+  GraduationCap,
+  Heart,
+  House,
   ListTodo,
   History,
   MessageCircle,
   Mic,
+  Music,
   PanelRightClose,
   PanelRightOpen,
   PenLine,
+  Plane,
   Plus,
   RefreshCw,
   Search,
   Settings,
   Shirt,
+  Sparkles,
+  Star,
   StickyNote,
   X,
 } from 'lucide-react'
@@ -143,6 +153,20 @@ import {
   type Task,
 } from './types'
 import { DATA_MIGRATED_EVENT, useTaskStore } from './useTaskStore'
+import {
+  addOccasionGroup,
+  DEFAULT_OCCASION_ICON,
+  groupNameFromKind,
+  kindForGroup,
+  loadOccasionGroups,
+  moveOccasionGroup,
+  OCCASION_GROUP_ICONS,
+  OCCASION_GROUP_NAME_MAX,
+  removeOccasionGroup,
+  renameOccasionGroup,
+  type OccasionGroupDef,
+  type OccasionIconKey,
+} from './occasionGroups'
 import { onOcrCreateTask } from './screenshot/ocr/ocrBridge'
 import { trackFeature, trackPage } from './analytics'
 import {
@@ -192,6 +216,27 @@ import {
   disableSalaryWidgetConfig,
   type SalaryWidgetConfig,
 } from './salaryWidgetConfig'
+
+/** 节日页自定义分组图标：key → Lucide 组件，与 occasionGroups.ts 的 12 个 key 一一对应。 */
+const OCCASION_ICON_COMPONENTS: Record<OccasionIconKey, typeof Circle> = {
+  circle: Circle,
+  heart: Heart,
+  star: Star,
+  sparkles: Sparkles,
+  briefcase: Briefcase,
+  graduation: GraduationCap,
+  house: House,
+  plane: Plane,
+  car: Car,
+  coffee: Coffee,
+  music: Music,
+  camera: Camera,
+}
+
+function OccasionGroupIcon({ icon, size = 13 }: { icon: OccasionIconKey; size?: number }) {
+  const Component = OCCASION_ICON_COMPONENTS[icon] ?? Circle
+  return <Component size={size} />
+}
 
 const DRAG_THRESHOLD = 5
 const isTauriRuntime = () =>
@@ -577,13 +622,14 @@ function App() {
   // 日期条滚轮监听的卸载函数（在 rAF 内挂载，effect 清理时用）
   const wheelCleanupRef = useRef<(() => void) | null>(null)
 
-  // 记节日 tab 的弹窗状态:null = 关闭;'new-birthday'/'new-anniversary' = 新建;其余为要编辑的记录 id
-  const [birthdaySheet, setBirthdaySheet] = useState<'new-birthday' | 'new-anniversary' | string | null>(null)
-  // 生日/纪念日分组的展开收起(收起时只显示分组标题)
-  const [occasionCollapsed, setOccasionCollapsed] = useState<{ birthday: boolean; anniversary: boolean }>({
-    birthday: false,
-    anniversary: false,
-  })
+  // 记节日 tab 的弹窗状态:null = 关闭;'new-birthday'/'new-festival'/'new-group:<名称>' = 新建;其余为要编辑的记录 id
+  const [birthdaySheet, setBirthdaySheet] = useState<string | null>(null)
+  // 节日分组的展开收起(收起时只显示分组标题)。key 为 kind(birthday/anniversary/group:<名称>)。
+  const [occasionCollapsed, setOccasionCollapsed] = useState<Record<string, boolean>>({})
+  // 自定义分组定义:仅节日页面使用,控制顺序与空分组展示;记录归属仍走 kind 字段。
+  const [occasionGroups, setOccasionGroups] = useState<OccasionGroupDef[]>(() => loadOccasionGroups())
+  // 分组管理弹窗开关。
+  const [groupManageOpen, setGroupManageOpen] = useState(false)
 
   // 周/月视图的浏览锚点(支持上一周/下一周、上一月/下一月切换)
   const [weekAnchor, setWeekAnchor] = useState(() => mondayOf(new Date()).getTime())
@@ -799,11 +845,12 @@ function App() {
     if (isOpenRef.current && document.visibilityState === 'visible') flushReplyNotice()
   }, [latestReplyAt, flushReplyNotice])
 
-  // 检测时机:挂载 + 每 30s(后台更新也能捕捉) + 窗口聚焦/重新可见 + 面板展开。
+  // 检测时机:挂载 + 每 5 分钟(仅窗口可见) + 窗口聚焦/重新可见 + 面板展开。
+  // 降频至 5 分钟:回复提醒无需 30 秒实时性,聚焦/展开时立即补查保证不漏。
   useEffect(() => {
     let alive = true
     const run = () => {
-      if (alive) void detectReplyNotice()
+      if (alive && document.visibilityState === 'visible') void detectReplyNotice()
     }
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -812,7 +859,7 @@ function App() {
       }
     }
     run()
-    const timer = window.setInterval(run, 30_000)
+    const timer = window.setInterval(run, 5 * 60_000)
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('focus', onVisible)
     // 客服弹窗开关态由 SidebarSettingsPanel 通过事件回传
@@ -840,10 +887,13 @@ function App() {
     }
   }, [detectReplyNotice, flushReplyNotice, latestReplyAt])
 
-  // 面板由收起 → 展开:若有挂起回复,立即提示。
+  // 面板由收起 → 展开:立即补查并提示挂起回复。
   useEffect(() => {
-    if (isOpen) flushReplyNotice()
-  }, [isOpen, flushReplyNotice])
+    if (isOpen) {
+      flushReplyNotice()
+      void detectReplyNotice()
+    }
+  }, [isOpen, flushReplyNotice, detectReplyNotice])
 
   // ---- 版本更新:App 根统一持有状态,首页弹窗与设置页共用同一份进度 -------------
   const [appVersion, setAppVersion] = useState('')
@@ -1548,6 +1598,58 @@ function App() {
     [store.birthdays],
   )
 
+  /**
+   * 自定义分组视图:以「分组定义」为骨架(含空分组),再并入记录里出现过但定义缺失的
+   * 分组(兼容云端同步来的、本机尚无定义的分组),按定义顺序排列。
+   * 每条分组带其归属记录,供页面渲染。
+   */
+  const customGroupViews = useMemo(() => {
+    const byKind = new Map<string, Birthday[]>()
+    const iconByKind = new Map<string, OccasionIconKey>()
+    for (const b of store.birthdays) {
+      const name = groupNameFromKind(b.kind)
+      if (!name) continue
+      const key = kindForGroup(name)
+      const arr = byKind.get(key) ?? []
+      arr.push(b)
+      byKind.set(key, arr)
+    }
+    // 定义顺序优先;记录里多出来的分组按名称排序追加,避免同步来的分组被吞掉。
+    const ordered: string[] = []
+    for (const def of occasionGroups) {
+      const key = kindForGroup(def.name)
+      iconByKind.set(key, def.icon)
+      if (!ordered.includes(key)) ordered.push(key)
+    }
+    for (const key of [...byKind.keys()].sort((a, b) => a.localeCompare(b))) {
+      if (!ordered.includes(key)) ordered.push(key)
+    }
+    return ordered.map((kind) => ({
+      kind,
+      name: groupNameFromKind(kind) ?? '',
+      icon: iconByKind.get(kind) ?? DEFAULT_OCCASION_ICON,
+      items: sortBirthdays(byKind.get(kind) ?? []),
+    }))
+  }, [store.birthdays, occasionGroups])
+
+  // 管理弹窗用的分组列表:本地定义 + 记录里出现但本机无定义的分组(云端同步来的),
+  // 保证这些分组在管理弹窗里同样可改名/排序/删除。
+  const manageableGroups = useMemo(() => {
+    const merged = new Map<string, OccasionGroupDef>()
+    for (const g of occasionGroups) merged.set(g.name, g)
+    for (const view of customGroupViews) {
+      if (view.name && !merged.has(view.name)) {
+        merged.set(view.name, {
+          name: view.name,
+          order: merged.size,
+          createdAt: '',
+          icon: view.icon,
+        })
+      }
+    }
+    return [...merged.values()].sort((a, b) => a.order - b.order)
+  }, [occasionGroups, customGroupViews])
+
   const birthdayUpcomingCount = useMemo(
     () =>
       birthdayItems.filter((b) => {
@@ -1561,6 +1663,15 @@ function App() {
     birthdaySheet && !birthdaySheet.startsWith('new-')
       ? store.birthdays.find((b) => b.id === birthdaySheet) ?? null
       : null
+
+  // 节日页分组选择器：纪念日 + 已有自定义分组。生日记录不进入此列表，避免切换后字段语义丢失。
+  const occasionGroupOptions = useMemo<{ kind: OccasionKind; label: string }[]>(
+    () => [
+      { kind: 'anniversary', label: t('anniversary.title') },
+      ...customGroupViews.map((g) => ({ kind: g.kind as OccasionKind, label: g.name })),
+    ],
+    [customGroupViews, t],
+  )
 
   // 全量父子索引(子任务通过 parentId 挂载,与日期无关)
   const childMap = useMemo(() => {
@@ -1886,7 +1997,8 @@ function App() {
         if (remindedRef.current!.has(key)) continue
         rememberReminded(key)
 
-        const isAnniversary = (b.kind ?? 'birthday') === 'anniversary'
+        // 纪念日与自定义分组都按「事件」文案提醒;只有生日用「XX 的生日」。
+        const isAnniversary = (b.kind ?? 'birthday') !== 'birthday'
         const isToday = dayKeyOf(occurrence) === dayKeyOf(nowDate)
         const label = b.calendar === 'lunar'
           ? t('birthday.lunarDate', { date: formatLunar(b.month, b.day, b.isLeapMonth) })
@@ -3359,7 +3471,7 @@ function App() {
                     title={t('birthday.title')}
                     icon={<Cake size={13} />}
                     items={birthdayItems}
-                    collapsed={occasionCollapsed.birthday}
+                    collapsed={!!occasionCollapsed.birthday}
                     onToggle={() =>
                       setOccasionCollapsed((s) => ({ ...s, birthday: !s.birthday }))
                     }
@@ -3375,7 +3487,7 @@ function App() {
                     title={t('anniversary.title')}
                     icon={<Gift size={13} />}
                     items={anniversaryItems}
-                    collapsed={occasionCollapsed.anniversary}
+                    collapsed={!!occasionCollapsed.anniversary}
                     onToggle={() =>
                       setOccasionCollapsed((s) => ({ ...s, anniversary: !s.anniversary }))
                     }
@@ -3383,6 +3495,22 @@ function App() {
                     emptyText={t('anniversary.empty')}
                     summary={null}
                   />
+                  {/* 自定义分组:仅在存在时显示,无分组时整段不渲染。 */}
+                  {customGroupViews.map((g) => (
+                    <OccasionGroup
+                      key={g.kind}
+                      title={g.name}
+                      icon={<OccasionGroupIcon icon={g.icon} />}
+                      items={g.items}
+                      collapsed={!!occasionCollapsed[g.kind]}
+                      onToggle={() =>
+                        setOccasionCollapsed((s) => ({ ...s, [g.kind]: !s[g.kind] }))
+                      }
+                      onOpen={setBirthdaySheet}
+                      emptyText={t('occasion.customEmpty')}
+                      summary={null}
+                    />
+                  ))}
                 </div>
               )}
             </div>
@@ -3408,16 +3536,31 @@ function App() {
                   type="button"
                   className="fab-add fab-secondary"
                   onClick={() => {
-                    // 会员闸门:受限用户不能新增纪念日。
+                    // 会员闸门:受限用户不能新增节日事项。
                     if (!fullAccess) {
-                      handleLocked(t('feature.addAnniversary'))
+                      handleLocked(t('occasion.addFestival'))
                       return
                     }
-                    setBirthdaySheet('new-anniversary')
+                    setBirthdaySheet('new-festival')
                   }}
                 >
                   <Gift size={16} />
-                  {t('feature.addAnniversary')}
+                  {t('occasion.addFestival')}
+                </button>
+                <button
+                  type="button"
+                  className="fab-add fab-secondary"
+                  onClick={() => {
+                    // 会员闸门:受限用户不能管理自定义分组。
+                    if (!fullAccess) {
+                      handleLocked(t('occasion.manage'))
+                      return
+                    }
+                    setGroupManageOpen(true)
+                  }}
+                >
+                  <Settings size={16} />
+                  {t('occasion.manage')}
                 </button>
               </div>
             ) : (
@@ -3477,6 +3620,59 @@ function App() {
                 onLocked={handleLocked}
               />
             )}
+            {groupManageOpen && (
+              <GroupManageSheet
+                groups={manageableGroups}
+                groupItemCounts={Object.fromEntries(
+                  customGroupViews.map((g) => [g.name, g.items.length]),
+                )}
+                onClose={() => setGroupManageOpen(false)}
+                onAddGroup={(name, icon) => {
+                  if (!addOccasionGroup(name, icon)) return false
+                  setOccasionGroups(loadOccasionGroups())
+                  return true
+                }}
+                onRenameGroup={(oldName, newName, icon) => {
+                  if (!renameOccasionGroup(oldName, newName, icon)) return false
+                  // 批量把该组记录的 kind 改到新名称,删除折叠状态里的旧键。
+                  const oldKind = kindForGroup(oldName)
+                  const newKind = kindForGroup(newName) as OccasionKind
+                  for (const b of store.birthdays) {
+                    if (b.kind === oldKind) store.updateBirthday(b.id, { kind: newKind })
+                  }
+                  setOccasionCollapsed((s) => {
+                    const next = { ...s }
+                    if (oldKind in next) {
+                      next[newKind] = next[oldKind]
+                      delete next[oldKind]
+                    }
+                    return next
+                  })
+                  setOccasionGroups(loadOccasionGroups())
+                  return true
+                }}
+                onRemoveGroup={(name) => {
+                  // 只有空分组可删:有记录时拒绝。
+                  if (customGroupViews.some((g) => g.name === name && g.items.length > 0)) return false
+                  removeOccasionGroup(name)
+                  setOccasionGroups((gs) => gs.filter((g) => g.name !== name))
+                  setOccasionCollapsed((s) => {
+                    const next = { ...s }
+                    delete next[kindForGroup(name)]
+                    return next
+                  })
+                  return true
+                }}
+                onMoveGroup={(name, dir) => {
+                  moveOccasionGroup(name, dir)
+                  setOccasionGroups(loadOccasionGroups())
+                }}
+                onAddItem={(name) => {
+                  setGroupManageOpen(false)
+                  setBirthdaySheet(`new-group:${name}`)
+                }}
+              />
+            )}
             {recurScope && (
               <div
                 className="sheet-backdrop is-confirm"
@@ -3527,7 +3723,21 @@ function App() {
             {birthdaySheet && (
               <BirthdaySheet
                 birthday={editingBirthday}
-                createKind={birthdaySheet === 'new-anniversary' ? 'anniversary' : 'birthday'}
+                createKind={
+                  birthdaySheet.startsWith('new-group:')
+                    ? (kindForGroup(birthdaySheet.slice('new-group:'.length)) as OccasionKind)
+                    : birthdaySheet === 'new-festival' || birthdaySheet === 'new-anniversary'
+                      ? 'anniversary'
+                      : 'birthday'
+                }
+                // 新建节日可选择归属分组；编辑纪念日/自定义事项也可改分组；生日记录保持锁定。
+                groupOptions={
+                  (!editingBirthday &&
+                    (birthdaySheet === 'new-festival' || birthdaySheet === 'new-anniversary')) ||
+                  (editingBirthday && editingBirthday.kind !== 'birthday' && customGroupViews.length > 0)
+                    ? occasionGroupOptions
+                    : undefined
+                }
                 onClose={() => setBirthdaySheet(null)}
                 onSubmit={(draft) => {
                   if (editingBirthday) {
@@ -3535,9 +3745,11 @@ function App() {
                   } else if (!store.addBirthday(draft)) {
                     // 会员闸门兜底:入口已拦,这里防止其他路径绕过时静默失败。
                     handleLocked(
-                      birthdaySheet === 'new-anniversary'
-                        ? t('feature.addAnniversary')
-                        : t('feature.addBirthday'),
+                      birthdaySheet === 'new-festival' || birthdaySheet === 'new-anniversary'
+                        ? t('occasion.addFestival')
+                        : birthdaySheet.startsWith('new-group:')
+                          ? t('occasion.addInGroup')
+                          : t('feature.addBirthday'),
                     )
                   }
                   setBirthdaySheet(null)
@@ -4784,7 +4996,7 @@ function SidebarSettingsPanel({
           : syncState.status
   const [supportOpen, setSupportOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
-  // 在线客服入口红点:仅设置页挂载期间 20 秒查一次,打开弹窗即清零。
+  // 在线客服入口红点:仅设置页挂载期间 2 分钟查一次,打开弹窗即清零。
   const [chatUnreadCount, setChatUnreadCount] = useState(0)
   useEffect(() => {
     let alive = true
@@ -4796,7 +5008,7 @@ function SidebarSettingsPanel({
         .catch(() => {})
     }
     tick()
-    const timer = window.setInterval(tick, 20_000)
+    const timer = window.setInterval(tick, 2 * 60_000)
     return () => {
       alive = false
       window.clearInterval(timer)
@@ -7172,28 +7384,39 @@ function OccasionRow({ item, onOpen }: { item: Birthday; onOpen: (id: string) =>
 function BirthdaySheet({
   birthday,
   createKind = 'birthday',
+  groupOptions,
   onClose,
   onSubmit,
   onDelete,
 }: {
   birthday: Birthday | null
   createKind?: OccasionKind
+  /** 可选的归属分组；提供则渲染分组选择器，不提供则锁定当前分组。 */
+  groupOptions?: { kind: OccasionKind; label: string }[]
   onClose: () => void
   onSubmit: (draft: Partial<Birthday>) => void
   onDelete?: () => void
 }) {
   const { closing, requestClose } = useSheetClose(onClose)
   const { t, locale } = useI18n()
-  const kind = birthday?.kind ?? createKind
+  // 节日页表单内可切换归属分组；生日记录不提供分组选择器，kind 仍随记录原值初始化。
+  const [kind, setKind] = useState<OccasionKind>(birthday?.kind ?? createKind)
   const isBirthday = kind === 'birthday'
+  const isAnniversary = kind === 'anniversary'
+  const groupName = groupNameFromKind(kind)
   const isEdit = Boolean(birthday)
+  const canPickGroup = Boolean(groupOptions?.length)
   const title = isEdit
     ? isBirthday
       ? t('birthday.editTitle')
-      : t('anniversary.editTitle')
+      : groupName
+        ? t('occasion.editInGroup', { name: groupName })
+        : t('anniversary.editTitle')
     : isBirthday
       ? t('birthday.addTitle')
-      : t('anniversary.addTitle')
+      : groupName
+        ? t('occasion.addInGroup', { name: groupName })
+        : t('occasion.addFestival')
 
   const [name, setName] = useState(birthday?.name ?? '')
   const [relation, setRelation] = useState(birthday?.relation ?? '')
@@ -7279,13 +7502,48 @@ function BirthdaySheet({
               }`
             : isBirthday
               ? t('birthday.hintBirthday')
-              : t('birthday.hintAnniversary')}
+              : isAnniversary
+                ? t('birthday.hintAnniversary')
+                : t('occasion.festivalHint')}
         </div>
 
-        <div className="sheet-section">{isBirthday ? t('birthday.nameLabel') : t('birthday.annivNameLabel')}</div>
+        {/* 节日页分组选择器：新建节日/编辑纪念日或自定义事项时显示；生日记录不显示。 */}
+        {canPickGroup && (
+          <>
+            <div className="sheet-section">{t('occasion.groupLabel')}</div>
+            <div className="date-picker-quick" role="radiogroup" aria-label={t('occasion.groupLabel')}>
+              {groupOptions!.map((opt) => (
+                <button
+                  key={opt.kind}
+                  type="button"
+                  role="radio"
+                  aria-checked={kind === opt.kind}
+                  className={kind === opt.kind ? 'is-active' : ''}
+                  onClick={() => setKind(opt.kind)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
+        <div className="sheet-section">
+          {isBirthday
+            ? t('birthday.nameLabel')
+            : isAnniversary
+              ? t('birthday.annivNameLabel')
+              : t('occasion.festivalNameLabel')}
+        </div>
         <input
           className="sheet-field"
-          placeholder={isBirthday ? t('birthday.namePlaceholder') : t('birthday.annivNamePlaceholder')}
+          placeholder={
+            isBirthday
+              ? t('birthday.namePlaceholder')
+              : isAnniversary
+                ? t('birthday.annivNamePlaceholder')
+                : t('occasion.festivalNamePlaceholder')
+          }
           value={name}
           autoFocus
           onChange={(e) => setName(e.target.value)}
@@ -7444,7 +7702,13 @@ function BirthdaySheet({
         <div className="sheet-section">{t('birthday.noteLabel')}</div>
         <input
           className="sheet-field"
-          placeholder={isBirthday ? t('birthday.notePlaceholderBirthday') : t('birthday.notePlaceholderAnniv')}
+          placeholder={
+            isBirthday
+              ? t('birthday.notePlaceholderBirthday')
+              : isAnniversary
+                ? t('birthday.notePlaceholderAnniv')
+                : t('occasion.festivalNotePlaceholder')
+          }
           value={note}
           onChange={(e) => setNote(e.target.value)}
         />
@@ -7461,6 +7725,253 @@ function BirthdaySheet({
           </button>
           <button type="button" className="is-primary" disabled={!name.trim()} onClick={submit}>
             {t('common.save')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** 节日页分组图标选择器：12 个图标；编辑/新建分组共用。 */
+function OccasionIconPicker({
+  value,
+  onChange,
+  label,
+}: {
+  value: OccasionIconKey
+  onChange: (icon: OccasionIconKey) => void
+  label: string
+}) {
+  return (
+    <div className="occasion-icon-picker" role="radiogroup" aria-label={label}>
+      {OCCASION_GROUP_ICONS.map((key, idx) => {
+        const Component = OCCASION_ICON_COMPONENTS[key]
+        return (
+          <button
+            key={key}
+            type="button"
+            role="radio"
+            aria-checked={value === key}
+            aria-label={`${label} ${idx + 1}`}
+            className={value === key ? 'is-active' : ''}
+            title={`${label} ${idx + 1}`}
+            onClick={() => onChange(key)}
+          >
+            <Component size={15} />
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * 节日页「管理分组」弹窗:新建 / 改名 / 换图标 / 排序 / 删除自定义分组。
+ * 内置生日/纪念日不在此列,天然不可删。删除仅允许空分组(有记录时拒绝并提示)。
+ * 新增记录入口「添加事项」在每个分组行上,点击后回到该分组的新建表单。
+ */
+function GroupManageSheet({
+  groups,
+  groupItemCounts,
+  onClose,
+  onAddGroup,
+  onRenameGroup,
+  onRemoveGroup,
+  onMoveGroup,
+  onAddItem,
+}: {
+  groups: OccasionGroupDef[]
+  groupItemCounts: Record<string, number>
+  onClose: () => void
+  onAddGroup: (name: string, icon: OccasionIconKey) => boolean
+  onRenameGroup: (oldName: string, newName: string, icon: OccasionIconKey) => boolean
+  onRemoveGroup: (name: string) => boolean
+  onMoveGroup: (name: string, dir: -1 | 1) => void
+  onAddItem: (name: string) => void
+}) {
+  const { closing, requestClose } = useSheetClose(onClose)
+  const { t } = useI18n()
+  const [draft, setDraft] = useState('')
+  const [newIcon, setNewIcon] = useState<OccasionIconKey>(DEFAULT_OCCASION_ICON)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [editDraft, setEditDraft] = useState('')
+  const [editIcon, setEditIcon] = useState<OccasionIconKey>(DEFAULT_OCCASION_ICON)
+  const [error, setError] = useState('')
+
+  const submitAdd = () => {
+    const name = draft.trim()
+    if (!name) return
+    if (!onAddGroup(name, newIcon)) {
+      setError(t('occasion.nameExists'))
+      return
+    }
+    setDraft('')
+    setNewIcon(DEFAULT_OCCASION_ICON)
+    setError('')
+  }
+
+  const commitRename = (oldName: string) => {
+    const name = editDraft.trim()
+    if (!name) {
+      setError(t('occasion.nameExists'))
+      return
+    }
+    // 名称不变但换图标时也要落盘,因此不再对同名提前返回。
+    if (!onRenameGroup(oldName, name, editIcon)) {
+      setError(t('occasion.nameExists'))
+      return
+    }
+    setEditing(null)
+    setError('')
+  }
+
+  return (
+    <div
+      className={`sheet-backdrop ${closing ? 'is-closing' : ''}`}
+      onClick={requestClose}
+    >
+      <div
+        className={`sheet ${closing ? 'is-closing' : ''}`}
+        role="dialog"
+        aria-label={t('occasion.manage')}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="sheet-grip" aria-hidden="true" />
+        <div className="sheet-title">{t('occasion.manage')}</div>
+        <div className="sheet-subtitle">{t('occasion.manageHint')}</div>
+
+        {error && <div className="occasion-error">{error}</div>}
+
+        <div className="occasion-group-list">
+          {groups.length === 0 && <div className="tree-empty">{t('occasion.noGroups')}</div>}
+          {groups.map((g, idx) => {
+            const count = groupItemCounts[g.name] ?? 0
+            return (
+              <div
+                key={g.name}
+                className={`occasion-manage-row ${editing === g.name ? 'is-editing' : ''}`}
+              >
+                {editing === g.name ? (
+                  <>
+                    <div className="occasion-manage-edit-line">
+                      <input
+                        className="sheet-field"
+                        value={editDraft}
+                        autoFocus
+                        maxLength={OCCASION_GROUP_NAME_MAX}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitRename(g.name)
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="occasion-mini is-save"
+                        onClick={() => commitRename(g.name)}
+                      >
+                        {t('common.save')}
+                      </button>
+                    </div>
+                    <div className="sheet-section occasion-icon-label">{t('occasion.iconLabel')}</div>
+                    <OccasionIconPicker
+                      value={editIcon}
+                      onChange={setEditIcon}
+                      label={t('occasion.iconLabel')}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <span className="occasion-manage-icon">
+                      <OccasionGroupIcon icon={g.icon} size={14} />
+                    </span>
+                    <span className="occasion-manage-name" title={g.name}>{g.name}</span>
+                    <button
+                      type="button"
+                      className="occasion-mini"
+                      title={t('occasion.addItem')}
+                      onClick={() => onAddItem(g.name)}
+                    >
+                      <Plus size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="occasion-mini"
+                      title={t('occasion.rename')}
+                      onClick={() => {
+                        setEditing(g.name)
+                        setEditDraft(g.name)
+                        setEditIcon(g.icon)
+                        setError('')
+                      }}
+                    >
+                      <PenLine size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="occasion-mini"
+                      title={t('occasion.moveUp')}
+                      disabled={idx === 0}
+                      onClick={() => onMoveGroup(g.name, -1)}
+                    >
+                      <ChevronUp size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="occasion-mini"
+                      title={t('occasion.moveDown')}
+                      disabled={idx === groups.length - 1}
+                      onClick={() => onMoveGroup(g.name, 1)}
+                    >
+                      <ChevronDown size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="occasion-mini is-danger"
+                      title={count > 0 ? t('occasion.deleteNonEmpty') : t('occasion.delete')}
+                      disabled={count > 0}
+                      onClick={() => {
+                        if (!onRemoveGroup(g.name)) setError(t('occasion.deleteNonEmpty'))
+                      }}
+                    >
+                      <X size={14} />
+                    </button>
+                  </>
+                )}
+              </div>
+            )
+          })}
+        </div>
+
+        <div className="sheet-section">{t('occasion.newGroup')}</div>
+        <div className="occasion-add-row">
+          <input
+            className="sheet-field"
+            placeholder={t('occasion.namePlaceholder')}
+            value={draft}
+            maxLength={OCCASION_GROUP_NAME_MAX}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              setError('')
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submitAdd()
+            }}
+          />
+          <button type="button" className="occasion-add-btn" disabled={!draft.trim()} onClick={submitAdd}>
+            <Plus size={14} />
+            {t('occasion.create')}
+          </button>
+        </div>
+        <div className="sheet-section occasion-icon-label">{t('occasion.iconLabel')}</div>
+        <OccasionIconPicker
+          value={newIcon}
+          onChange={setNewIcon}
+          label={t('occasion.iconLabel')}
+        />
+
+        <div className="sheet-actions">
+          <button type="button" className="is-primary" onClick={requestClose}>
+            {t('common.close')}
           </button>
         </div>
       </div>

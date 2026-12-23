@@ -950,4 +950,71 @@
     'index.badge.win': ' · Windows 버전',
     'index.badge.both': ' · Windows / macOS 출시됨'
   });
+
+  /* Hero 演示屏（与国际站 tacco.online 一致的屏内元素） */
+  Object.assign(D['zh-CN'], {
+    'index.demo.icon2': '待办', 'index.demo.icon3': '便利签', 'index.demo.icon4': '截图',
+    'index.demo.tab1': '日', 'index.demo.tab2': '周', 'index.demo.tab3': '月', 'index.demo.tab4': '日期',
+    'index.demo.d1': '周四', 'index.demo.d2': '周五', 'index.demo.d3': '周六',
+    'index.demo.d4': '周日', 'index.demo.d5': '周一', 'index.demo.d6': '周二',
+    'index.demo.sec': '<b>12月12日 周六</b> · 3 项',
+    'index.demo.task1': '完成下周一新同事的入职文档',
+    'index.demo.task2': '准备领导会议用的月度绩效报告',
+    'index.demo.task3': '从看板拉取销售数据',
+    'index.demo.task4': '跟设计团队确认新版落地页设计稿',
+    'index.demo.pin': '置顶', 'index.demo.add': '+ \u00a0添加待办',
+    'index.demo.hint': '悬停边缘 <span class="arrow">&rarr;</span>'
+  });
+  Object.assign(D['zh-TW'], {
+    'index.demo.icon2': '待辦', 'index.demo.icon3': '便利貼', 'index.demo.icon4': '截圖',
+    'index.demo.tab1': '日', 'index.demo.tab2': '週', 'index.demo.tab3': '月', 'index.demo.tab4': '日期',
+    'index.demo.d1': '週四', 'index.demo.d2': '週五', 'index.demo.d3': '週六',
+    'index.demo.d4': '週日', 'index.demo.d5': '週一', 'index.demo.d6': '週二',
+    'index.demo.sec': '<b>12月12日 週六</b> · 3 項',
+    'index.demo.task1': '完成下週一新同事的入職文件',
+    'index.demo.task2': '準備主管會議用的月度績效報告',
+    'index.demo.task3': '從儀表板拉取銷售數據',
+    'index.demo.task4': '跟設計團隊確認新版落地頁設計稿',
+    'index.demo.pin': '置頂', 'index.demo.add': '+ \u00a0新增待辦',
+    'index.demo.hint': '懸停邊緣 <span class="arrow">&rarr;</span>'
+  });
+  Object.assign(D.en, {
+    'index.demo.icon2': 'Tasks', 'index.demo.icon3': 'Notes', 'index.demo.icon4': 'Capture',
+    'index.demo.tab1': 'Day', 'index.demo.tab2': 'Week', 'index.demo.tab3': 'Month', 'index.demo.tab4': 'Dates',
+    'index.demo.d1': 'Thu', 'index.demo.d2': 'Fri', 'index.demo.d3': 'Sat',
+    'index.demo.d4': 'Sun', 'index.demo.d5': 'Mon', 'index.demo.d6': 'Tue',
+    'index.demo.sec': '<b>Dec 12, Sat</b> &middot; 3 items',
+    'index.demo.task1': 'Finish the new onboarding document for the hire starting Monday',
+    'index.demo.task2': 'Prepare the monthly performance report for the leadership meeting',
+    'index.demo.task3': 'Pull the sales numbers from the dashboard',
+    'index.demo.task4': 'Follow up with the design team on the new landing page mockups',
+    'index.demo.pin': 'Pinned', 'index.demo.add': '+ \u00a0Add a task',
+    'index.demo.hint': 'hover the edge <span class="arrow">&rarr;</span>'
+  });
+  Object.assign(D.ja, {
+    'index.demo.icon2': 'タスク', 'index.demo.icon3': '付箋', 'index.demo.icon4': 'キャプチャ',
+    'index.demo.tab1': '日', 'index.demo.tab2': '週', 'index.demo.tab3': '月', 'index.demo.tab4': '日付',
+    'index.demo.d1': '木', 'index.demo.d2': '金', 'index.demo.d3': '土',
+    'index.demo.d4': '日', 'index.demo.d5': '月', 'index.demo.d6': '火',
+    'index.demo.sec': '<b>12月12日 土</b> · 3 件',
+    'index.demo.task1': '月曜日から入社する新メンバーのオンボーディング資料を仕上げる',
+    'index.demo.task2': '経営会議用の月次業績レポートを準備する',
+    'index.demo.task3': 'ダッシュボードから売上数字を取り出す',
+    'index.demo.task4': '新しいランディングページのデザイン案をデザインチームと確認する',
+    'index.demo.pin': '固定', 'index.demo.add': '+ \u00a0タスクを追加',
+    'index.demo.hint': '端にカーソルを合わせる <span class="arrow">&rarr;</span>'
+  });
+  Object.assign(D.ko, {
+    'index.demo.icon2': '할 일', 'index.demo.icon3': '메모', 'index.demo.icon4': '캡처',
+    'index.demo.tab1': '일', 'index.demo.tab2': '주', 'index.demo.tab3': '월', 'index.demo.tab4': '날짜',
+    'index.demo.d1': '목', 'index.demo.d2': '금', 'index.demo.d3': '토',
+    'index.demo.d4': '일', 'index.demo.d5': '월', 'index.demo.d6': '화',
+    'index.demo.sec': '<b>12월 12일 토</b> · 3건',
+    'index.demo.task1': '월요일에 입사하는 신입의 온보딩 문서 완성하기',
+    'index.demo.task2': '리더십 회의용 월간 실적 보고서 준비하기',
+    'index.demo.task3': '대시보드에서 매출 수치 가져오기',
+    'index.demo.task4': '새 랜딩 페이지 목업을 디자인 팀과 확인하기',
+    'index.demo.pin': '고정', 'index.demo.add': '+ \u00a0할 일 추가',
+    'index.demo.hint': '가장자리에 마우스를 올리세요 <span class="arrow">&rarr;</span>'
+  });
 })();

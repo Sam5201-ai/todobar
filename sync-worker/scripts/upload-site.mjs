@@ -92,6 +92,7 @@ const FILES = [
   ['assets/logo.webp', 'assets/logo.webp', 'assets'],
   ['assets/panel-crop.webp', 'assets/panel-crop.webp', 'assets'],
   ['assets/wallpaper.webp', 'assets/wallpaper.webp', 'assets'],
+  ['assets/wallpaper-hero.webp', 'assets/wallpaper-hero.webp', 'assets'],
   ...['01-todo', '02-birthday', '03-calculator', '04-huangli', '05-salary', '06-screenshot', '07-notes', '08-clipboard'].map(
     (n) => [`assets/shot-${n}.webp`, `assets/shot-${n}.webp`, 'assets'],
   ),
@@ -100,8 +101,8 @@ const FILES = [
     (n) => [`screenshots/${n}.png`, `screenshots/${n}.png`, 'assets'],
   ),
   ['Tacco-setup.exe', 'Tacco-setup.exe', 'exe'],
-  ['Tacco_0.4.89_aarch64.dmg', 'Tacco_0.4.89_aarch64.dmg', 'exe'],
-  ['Tacco_0.4.89_x64.dmg', 'Tacco_0.4.89_x64.dmg', 'exe'],
+  ['Tacco_0.4.90_aarch64.dmg', 'Tacco_0.4.90_aarch64.dmg', 'exe'],
+  ['Tacco_0.4.90_x64.dmg', 'Tacco_0.4.90_x64.dmg', 'exe'],
 ]
 
 const args = process.argv.slice(2)

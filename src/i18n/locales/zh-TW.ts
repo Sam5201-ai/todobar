@@ -665,6 +665,32 @@ const zhTW: Record<LocaleKey, string> = {
   'birthday.notePlaceholderAnniv': '這一天的意義、想怎麼過…',
   'birthday.deleteRecord': '刪除記錄',
 
+  // —— 節日頁自訂分組 ——
+  'occasion.manage': '管理分組',
+  'occasion.manageHint': '自訂分組用於記錄每年重複的事項，如保險繳費、會員到期。',
+  'occasion.customEmpty': '這個分組還沒有事項，點下方「新增節日」選擇此分組新增。',
+  'occasion.noGroups': '還沒有自訂分組，在下方輸入名稱即可新增。',
+  'occasion.nameExists': '分組名稱不能為空或與其他分組重複。',
+  'occasion.newGroup': '新增分組',
+  'occasion.namePlaceholder': '如：保險繳費、會員到期',
+  'occasion.create': '建立',
+  'occasion.addItem': '新增事項',
+  'occasion.rename': '重新命名',
+  'occasion.moveUp': '上移',
+  'occasion.moveDown': '下移',
+  'occasion.delete': '刪除分組',
+  'occasion.deleteNonEmpty': '分組下還有事項，請先刪除事項再刪除分組。',
+  'occasion.addInGroup': '在「{name}」新增事項',
+  'occasion.editInGroup': '編輯「{name}」事項',
+  // —— 通用「新增節日」入口(彈窗內選分組) ——
+  'occasion.addFestival': '新增節日',
+  'occasion.groupLabel': '歸屬分組',
+  'occasion.iconLabel': '分組圖示',
+  'occasion.festivalHint': '請填寫事項名稱與日期',
+  'occasion.festivalNameLabel': '事項名稱',
+  'occasion.festivalNamePlaceholder': '如:保險繳費、會員到期、健康檢查',
+  'occasion.festivalNotePlaceholder': '備註說明（選填）',
+
   // —— 首頁更新提示(UpdateNoticeSheet) ——
   'updateNotice.aria': '發現新版本',
   'updateNotice.title': '發現新版本 v{version}',

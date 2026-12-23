@@ -665,6 +665,32 @@ const ko: Record<LocaleKey, string> = {
   'birthday.notePlaceholderAnniv': '이 날의 의미, 보내고 싶은 방식…',
   'birthday.deleteRecord': '기록 삭제',
 
+  // —— 기념일 페이지 사용자 지정 그룹 ——
+  'occasion.manage': '그룹 관리',
+  'occasion.manageHint': '보험료 납부나 멤버십 갱신처럼 매년 반복되는 일정을 그룹으로 관리합니다.',
+  'occasion.customEmpty': '이 그룹에는 아직 항목이 없습니다. 아래 "기념일 추가"에서 이 그룹을 선택하세요.',
+  'occasion.noGroups': '사용자 지정 그룹이 없습니다. 아래에 이름을 입력해 만드세요.',
+  'occasion.nameExists': '이름은 비울 수 없으며 다른 그룹과 중복될 수 없습니다.',
+  'occasion.newGroup': '새 그룹',
+  'occasion.namePlaceholder': '예: 보험료, 멤버십 갱신',
+  'occasion.create': '만들기',
+  'occasion.addItem': '항목 추가',
+  'occasion.rename': '이름 바꾸기',
+  'occasion.moveUp': '위로 이동',
+  'occasion.moveDown': '아래로 이동',
+  'occasion.delete': '그룹 삭제',
+  'occasion.deleteNonEmpty': '이 그룹에 아직 항목이 있습니다. 항목을 먼저 삭제하세요.',
+  'occasion.addInGroup': '"{name}"에 항목 추가',
+  'occasion.editInGroup': '"{name}"의 항목 편집',
+  // —— 공용 "기념일 추가" 진입점(시트에서 그룹 선택) ——
+  'occasion.addFestival': '기념일 추가',
+  'occasion.groupLabel': '소속 그룹',
+  'occasion.iconLabel': '그룹 아이콘',
+  'occasion.festivalHint': '항목 이름과 날짜를 입력하세요',
+  'occasion.festivalNameLabel': '항목 이름',
+  'occasion.festivalNamePlaceholder': '예: 보험료, 멤버십 갱신, 건강검진',
+  'occasion.festivalNotePlaceholder': '메모 (선택)',
+
   // —— 업데이트 알림(UpdateNoticeSheet) ——
   'updateNotice.aria': '새 버전 발견',
   'updateNotice.title': '새 버전 v{version} 발견',
