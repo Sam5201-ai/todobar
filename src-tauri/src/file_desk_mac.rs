@@ -69,7 +69,7 @@ pub fn copy_files_to_pasteboard(app: &AppHandle, paths: &[PathBuf]) -> Result<()
 }
 
 struct DragSourceIvars {
-    on_end: Mutex<Option<Box<dyn Fn(NSDragOperation) + Send>>>,
+    on_end: Mutex<Option<Box<dyn FnOnce(NSDragOperation) + Send>>>,
 }
 
 objc2::define_class!(
@@ -111,7 +111,7 @@ objc2::define_class!(
 impl DeskDragSource {
     fn new(
         mtm: MainThreadMarker,
-        on_end: impl Fn(NSDragOperation) + Send + 'static,
+        on_end: impl FnOnce(NSDragOperation) + Send + 'static,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(DragSourceIvars {
             on_end: Mutex::new(Some(Box::new(on_end))),
