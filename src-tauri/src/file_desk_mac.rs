@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
     NSDraggingSource, NSEventType, NSPasteboard, NSPasteboardWriting, NSWindow,
@@ -109,8 +109,11 @@ objc2::define_class!(
 );
 
 impl DeskDragSource {
-    fn new(on_end: impl Fn(NSDragOperation) + Send + 'static) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(DragSourceIvars {
+    fn new(
+        mtm: MainThreadMarker,
+        on_end: impl Fn(NSDragOperation) + Send + 'static,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DragSourceIvars {
             on_end: Mutex::new(Some(Box::new(on_end))),
         });
         // SAFETY: NSObject 的 init 无额外要求。
@@ -164,7 +167,8 @@ pub fn begin_drag_out(
                     let url = NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
                     let writer: Retained<ProtocolObject<dyn NSPasteboardWriting>> =
                         ProtocolObject::<dyn NSPasteboardWriting>::from_retained(url);
-                    let item = NSDraggingItem::alloc().initWithPasteboardWriter(&writer);
+                    let item =
+                        NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), &writer);
                     item.setDraggingFrame(NSRect::new(
                         NSPoint::new(0.0, 0.0),
                         NSSize::new(32.0, 32.0),
@@ -175,7 +179,7 @@ pub fn begin_drag_out(
             let array = NSArray::from_retained_slice(&dragging_items);
 
             let app_bg = app_clone.clone();
-            let source = DeskDragSource::new(move |operation| {
+            let source = DeskDragSource::new(_mtm, move |operation| {
                 // NSDragOperation::Move 表示 Finder/桌面接受了迁移；其余按复制处理，不删源。
                 let is_move = operation.contains(NSDragOperation::Move)
                     || operation.contains(NSDragOperation::Delete);
