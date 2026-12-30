@@ -68,7 +68,8 @@ jobs:
           || inputs.platform == 'all'
           || inputs.platform == 'macos'
           || inputs.platform == 'macos-arm' }}
-    runs-on: macos-15
+    # 托管 macOS ARM runner 长期排队不可分配，改用 Intel runner 交叉编译 aarch64。
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v6
