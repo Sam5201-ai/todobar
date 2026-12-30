@@ -12,11 +12,11 @@ use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
-    NSDraggingSource, NSEventType, NSPasteboard, NSPasteboardWriting, NSView, NSWindow,
+    NSDraggingSource, NSEventType, NSPasteboard, NSPasteboardWriting, NSWindow,
 };
 use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL};
 use tauri::{AppHandle, Emitter, Manager};

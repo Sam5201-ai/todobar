@@ -2037,7 +2037,7 @@ pub fn file_desk_copy_path(ids: Vec<String>) -> Result<(), String> {
     #[cfg(windows)]
     { file_desk_win::write_text(&text) }
     #[cfg(not(windows))]
-    { clipboard::clipboard_write_text(text) }
+    { crate::clipboard::clipboard_write_text(text) }
 }
 
 #[tauri::command]
