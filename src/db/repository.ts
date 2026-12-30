@@ -83,15 +83,16 @@ const DEFAULT_SYNC_CONFIG: SyncConfig = {
 // 未登录时的数据保留在默认的「游客库」里,老用户升级零感知。
 // ---------------------------------------------------------------------------
 
-/** 当前活跃资料库对应的账号邮箱;null = 游客库(默认库)。 */
-let activeProfileEmail: string | null = null
+/** 当前活跃资料库的稳定身份(uid 优先,老数据为邮箱);null = 游客库(默认库)。 */
+let activeProfileId: string | null = null
 
-const PROFILE_POINTER_KEY = 'todobar.profileEmail'
+const PROFILE_POINTER_KEY = 'todobar.profileId'
+const LEGACY_PROFILE_POINTER_KEY = 'todobar.profileEmail'
 
-/** 读取持久化的资料库指针(localStorage 被清后回落游客库,账号数据仍在盘上不丢)。 */
+/** 读取持久化的资料库指针(新 uid 键优先,兼容老邮箱键;localStorage 被清后回落游客库)。 */
 export function getStoredProfilePointer(): string | null {
   try {
-    const v = localStorage.getItem(PROFILE_POINTER_KEY)
+    const v = localStorage.getItem(PROFILE_POINTER_KEY) || localStorage.getItem(LEGACY_PROFILE_POINTER_KEY)
     return v && v.trim() ? v.trim() : null
   } catch {
     return null
@@ -99,29 +100,88 @@ export function getStoredProfilePointer(): string | null {
 }
 
 export function getActiveProfile(): string | null {
-  return activeProfileEmail
+  return activeProfileId
 }
 
 /** 切换活跃资料库指针并持久化。库连接由调用方负责重开(SqliteStore.repoint 等)。 */
-export function setActiveProfile(email: string | null): void {
-  activeProfileEmail = email && email.trim() ? email.trim() : null
+export function setActiveProfile(profileId: string | null): void {
+  activeProfileId = profileId && profileId.trim() ? profileId.trim() : null
   try {
-    if (activeProfileEmail) localStorage.setItem(PROFILE_POINTER_KEY, activeProfileEmail)
-    else localStorage.removeItem(PROFILE_POINTER_KEY)
+    if (activeProfileId) {
+      localStorage.setItem(PROFILE_POINTER_KEY, activeProfileId)
+      localStorage.removeItem(LEGACY_PROFILE_POINTER_KEY)
+    } else {
+      localStorage.removeItem(PROFILE_POINTER_KEY)
+      localStorage.removeItem(LEGACY_PROFILE_POINTER_KEY)
+    }
   } catch {
     /* 隐私模式等写入失败不致命,指针仅剩内存态 */
   }
 }
 
-/** 启动时恢复指针:已登录账号优先,其次沿用上次活跃账号(退出登录仍显示其数据)。 */
-export function resolveBootProfile(loggedInEmail: string | null): string | null {
-  return loggedInEmail ?? getStoredProfilePointer()
+/** 把旧 tag 前缀的 localStorage 键搬迁到新 tag 前缀(预览端分库数据,不覆盖已有目标键)。 */
+function migrateProfileStoragePrefix(fromTag: string, toTag: string): void {
+  const oldPrefix = `todobar.${fromTag}.`
+  const newPrefix = `todobar.${toTag}.`
+  try {
+    const keys: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(oldPrefix)) keys.push(k)
+    }
+    for (const k of keys) {
+      const v = localStorage.getItem(k)
+      const target = newPrefix + k.slice(oldPrefix.length)
+      if (v !== null && localStorage.getItem(target) === null) localStorage.setItem(target, v)
+      localStorage.removeItem(k)
+    }
+  } catch {
+    /* 忽略 */
+  }
 }
 
-/** 同步字符串哈希(FNV-1a ×2,16 hex):从邮箱派生稳定的分库文件名片段。
+/** 启动时恢复指针并完成一次性「邮箱身份 → uid 身份」迁移:
+ *  旧库文件(.db/-wal/-shm)与分库前缀键迁到 uid 哈希下,此后改邮箱零迁移。
+ *  迁移失败时保留旧邮箱指针,绝不冒丢数据风险。 */
+export async function resolveBootProfile(
+  loggedIn: { uid?: string; email: string } | null,
+): Promise<string | null> {
+  const uid = loggedIn?.uid?.trim() || null
+  let legacyEmail: string | null = null
+  let storedId: string | null = null
+  try {
+    legacyEmail = localStorage.getItem(LEGACY_PROFILE_POINTER_KEY)?.trim() || null
+    storedId = localStorage.getItem(PROFILE_POINTER_KEY)?.trim() || null
+  } catch {
+    /* 忽略 */
+  }
+  if (legacyEmail && uid) {
+    const fromTag = profileTag(legacyEmail)
+    const toTag = profileTag(uid)
+    try {
+      if (fromTag !== toTag) {
+        const { invoke } = await import('@tauri-apps/api/core')
+        await invoke('migrate_profile_db_tag', {
+          fromTag,
+          toTag,
+          dbKey: SqliteStore.getDbKey(),
+        })
+        migrateProfileStoragePrefix(fromTag, toTag)
+      }
+      setActiveProfile(uid)
+      return uid
+    } catch (e) {
+      console.warn('[profile] 邮箱→uid 分库迁移失败,保留旧邮箱指针:', e)
+      return legacyEmail
+    }
+  }
+  return storedId ?? legacyEmail ?? uid ?? loggedIn?.email ?? null
+}
+
+/** 同步字符串哈希(FNV-1a ×2,16 hex):从稳定账号身份派生分库文件名片段。
  *  仅用于本地文件命名,非安全用途,碰撞概率可忽略。 */
-function profileTag(email: string): string {
-  const s = email.trim().toLowerCase()
+function profileTag(profileId: string): string {
+  const s = profileId.trim().toLowerCase()
   let h1 = 0x811c9dc5
   let h2 = 0x01000193
   for (let i = 0; i < s.length; i++) {
@@ -136,7 +196,7 @@ function profileTag(email: string): string {
 
 /** localStorage 键名加资料库前缀(预览端分库);游客库键名保持原样(兼容旧数据)。 */
 function prefixedKey(key: string): string {
-  const tag = activeProfileEmail ? profileTag(activeProfileEmail) : ''
+  const tag = activeProfileId ? profileTag(activeProfileId) : ''
   return tag ? `todobar.${tag}.${key.slice('todobar.'.length)}` : key
 }
 
@@ -559,6 +619,21 @@ const TASK_COLUMNS = [
   'created_at', 'updated_at',
 ]
 
+/** 基础库路径:优先跨更新持久化的 dbKey,其次 localStorage,最后默认库名。 */
+function baseDbPath(): string {
+  const norm = (k: string) => (k.startsWith('sqlite:') ? k.slice('sqlite:'.length) : k)
+  if (SqliteStore.dbKeyOverride && SqliteStore.dbKeyOverride.trim()) {
+    return norm(SqliteStore.dbKeyOverride.trim())
+  }
+  let key: string | null = null
+  try {
+    key = localStorage.getItem(SqliteStore.DB_KEY)
+  } catch {
+    /* 忽略 */
+  }
+  return key && key.trim() ? norm(key.trim()) : 'todobar.db'
+}
+
 export class SqliteStore implements TaskRepository {
   // Loaded lazily so the module is safe to import in the web preview.
   private db: any = null
@@ -605,19 +680,14 @@ export class SqliteStore implements TaskRepository {
     }
   }
 
+  /** 对外暴露基础库路径(供启动期分库身份迁移传给 Rust)。 */
+  static getDbKey(): string {
+    return baseDbPath()
+  }
+
   /** 基础库路径(不含账号分库后缀):优先跨更新持久化的 dbKey,其次 localStorage,最后默认库名。 */
   private basePath(): string {
-    const norm = (k: string) => (k.startsWith('sqlite:') ? k.slice('sqlite:'.length) : k)
-    if (SqliteStore.dbKeyOverride && SqliteStore.dbKeyOverride.trim()) {
-      return norm(SqliteStore.dbKeyOverride.trim())
-    }
-    let key: string | null = null
-    try {
-      key = localStorage.getItem(SqliteStore.DB_KEY)
-    } catch {
-      /* 忽略 */
-    }
-    return key && key.trim() ? norm(key.trim()) : 'todobar.db'
+    return baseDbPath()
   }
 
   /** 当前连接用的 sqlite 路径:基础路径 + 账号分库后缀。
@@ -628,8 +698,8 @@ export class SqliteStore implements TaskRepository {
    *  因此自定义目录通过 app_config_dir/todobar_data 这个 junction 间接实现。 */
   private connectionPath(): string {
     const base = this.basePath()
-    if (!activeProfileEmail) return 'sqlite:' + base
-    const accountFile = base.replace(/\.db$/i, '') + '.' + profileTag(activeProfileEmail) + '.db'
+    if (!activeProfileId) return 'sqlite:' + base
+    const accountFile = base.replace(/\.db$/i, '') + '.' + profileTag(activeProfileId) + '.db'
     return 'sqlite:' + accountFile
   }
 
@@ -640,7 +710,7 @@ export class SqliteStore implements TaskRepository {
 
   /** 当前是否正连着游客库。 */
   isGuestProfile(): boolean {
-    return !activeProfileEmail
+    return !activeProfileId
   }
 
   /** 读取游客库全量快照(供首次登录把本地数据并入账号库)。临时开连接,读完即关。

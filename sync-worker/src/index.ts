@@ -16,6 +16,7 @@ import {
   getUserById,
   updateUserPassword,
   updateUserProfile,
+  updateUserEmailStmt,
   insertEmailCode,
   getLatestEmailCode,
   bumpEmailCodeAttempts,
@@ -43,7 +44,7 @@ import {
   hashCode,
   verifyCode,
 } from './auth'
-import { sendCodeEmail } from './email'
+import { sendCodeEmail, sendEmailChangedNotice } from './email'
 import { fetchUsage } from './usage'
 import {
   ALLOWED_EVENTS,
@@ -530,8 +531,27 @@ app.post('/api/auth/send-code', async (c) => {
   } catch {
     return c.json({ error: 'invalid json' }, 400)
   }
-  const email = str(body.email).toLowerCase()
-  const purpose = body.purpose === 'reset' ? 'reset' : 'register'
+  const purpose =
+    body.purpose === 'reset' ||
+    body.purpose === 'change_old' ||
+    body.purpose === 'change_new'
+      ? body.purpose
+      : 'register'
+  let email = str(body.email).toLowerCase()
+  if (purpose === 'change_old' || purpose === 'change_new') {
+    // 双码用途强制已登录:change_old 目标邮箱取当前账号,杜绝借发码接口探测任意邮箱。
+    const userId = await resolveUser(c.env, c.req.raw)
+    if (!userId) return unauthorized('请先登录')
+    const user = await getUserById(c.env.DB, userId)
+    if (!user) return unauthorized()
+    if (purpose === 'change_old') {
+      email = user.email
+    } else {
+      if (email === user.email) return c.json({ error: '新邮箱不能与当前邮箱相同' }, 400)
+      const occupied = await getUserByEmail(c.env.DB, email)
+      if (occupied && occupied.id !== userId) return c.json({ error: '该邮箱已注册,请直接登录' }, 409)
+    }
+  }
   if (!isEmail(email)) return c.json({ error: '邮箱格式不正确' }, 400)
 
   // 60 秒频控
@@ -667,6 +687,68 @@ app.post('/api/auth/profile', async (c) => {
   const user = await getUserById(c.env.DB, userId)
   if (!user) return unauthorized()
   return c.json({ ok: true, user: publicUser(user) })
+})
+
+/** 修改登录邮箱(需登录):旧邮箱码 + 新邮箱码双验证。
+ *  成功后仅改 users.email,保留当前会话并吊销其他设备,向旧邮箱发变更通知。 */
+app.post('/api/auth/email', async (c) => {
+  const userId = await resolveUser(c.env, c.req.raw)
+  if (!userId) return unauthorized('请先登录')
+  const auth = currentToken(c)
+  if (!auth) return c.json({ error: '缺少会话令牌' }, 401)
+  let body: { newEmail?: unknown; newCode?: unknown; oldCode?: unknown }
+  try {
+    body = (await c.req.json()) as { newEmail?: unknown; newCode?: unknown; oldCode?: unknown }
+  } catch {
+    return c.json({ error: 'invalid json' }, 400)
+  }
+  const newEmail = str(body.newEmail).toLowerCase()
+  const newCode = str(body.newCode)
+  const oldCode = str(body.oldCode)
+  if (!isEmail(newEmail)) return c.json({ error: '邮箱格式不正确' }, 400)
+  if (!newCode || !oldCode) return c.json({ error: '请填写当前邮箱与新邮箱的验证码' }, 400)
+  const user = await getUserById(c.env.DB, userId)
+  if (!user) return unauthorized()
+  const oldEmail = user.email
+  if (newEmail === oldEmail) return c.json({ error: '新邮箱不能与当前邮箱相同' }, 400)
+  const occupied = await getUserByEmail(c.env.DB, newEmail)
+  if (occupied && occupied.id !== userId) return c.json({ error: '该邮箱已注册,请直接登录' }, 409)
+
+  const checks: { email: string; purpose: 'change_old' | 'change_new'; code: string; label: string }[] = [
+    { email: oldEmail, purpose: 'change_old', code: oldCode, label: '当前邮箱' },
+    { email: newEmail, purpose: 'change_new', code: newCode, label: '新邮箱' },
+  ]
+  for (const chk of checks) {
+    const rec = await getLatestEmailCode(c.env.DB, chk.email, chk.purpose)
+    if (!rec) return c.json({ error: `请先获取${chk.label}验证码` }, 400)
+    if (Date.parse(rec.expires_at) < Date.now()) {
+      await deleteEmailCodes(c.env.DB, chk.email, chk.purpose)
+      return c.json({ error: `${chk.label}验证码已过期,请重新获取` }, 400)
+    }
+    if (rec.attempts >= 5) return c.json({ error: '验证码尝试次数过多,请重新获取' }, 429)
+    if (!(await verifyCode(chk.code, rec.salt, rec.code_hash))) {
+      await bumpEmailCodeAttempts(c.env.DB, chk.email, chk.purpose)
+      return c.json({ error: `${chk.label}验证码错误` }, 400)
+    }
+  }
+
+  try {
+    const results = await c.env.DB.batch([
+      updateUserEmailStmt(c.env.DB, userId, newEmail),
+      c.env.DB.prepare('DELETE FROM email_codes WHERE email = ? AND purpose = ?').bind(oldEmail, 'change_old'),
+      c.env.DB.prepare('DELETE FROM email_codes WHERE email = ? AND purpose = ?').bind(newEmail, 'change_new'),
+      c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').bind(userId, auth),
+    ])
+    if (results.some((r) => !r.success)) return c.json({ error: '邮箱修改失败,请重试' }, 500)
+  } catch (e) {
+    // 并发下唯一索引冲突转 409,其余异常照常抛出
+    if (/UNIQUE|constraint/i.test(String(e))) return c.json({ error: '该邮箱已注册,请直接登录' }, 409)
+    throw e
+  }
+  // 变更通知发往旧邮箱,失败不影响主结果
+  c.executionCtx?.waitUntil?.(sendEmailChangedNotice(c.env, oldEmail, newEmail))
+  const updated = await getUserById(c.env.DB, userId)
+  return c.json({ ok: true, user: updated ? publicUser(updated) : null })
 })
 
 app.post('/api/auth/login', async (c) => {
@@ -891,12 +973,19 @@ app.post('/api/track', async (c) => {
   if (!trackAllowed(key)) return c.json({ ok: true, accepted: 0, skipped: true })
   const ts = nowIso()
   const db = c.env.DB
+  // 官网来源域名由服务端按请求 Host 判定,不信任客户端传值;App 事件不标域名
+  const siteDomain = /^(www\.)?tacco\.online$/i.test(new URL(c.req.url).hostname)
+    ? 'tacco.online'
+    : 'sync.tuanzhang.site'
+  if (source === 'site') {
+    for (const e of events) e.domain = siteDomain
+  }
   // 下载站下载记录(来自 server.js /download 中转,带真实下载用户 IP)
   const dlEvents = events.filter((e) => e.event === 'site_download')
   if (dlEvents.length) {
     const dlIp = c.req.header('x-real-download-ip')?.split(',')[0]?.trim() || ip
     const dlRecords: Promise<unknown>[] = dlEvents.map((e) =>
-      recordSiteDownload(db, e.device || e.visitor || '', dlIp, c.req.header('user-agent') || '', ts),
+      recordSiteDownload(db, e.device || e.visitor || '', dlIp, c.req.header('user-agent') || '', ts, siteDomain),
     )
     await Promise.all(dlRecords).catch((e) => console.error('[track] dl record failed:', e))
   }
@@ -1947,9 +2036,12 @@ async function handleR2Download(
     request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
     'unknown'
   const ua = request.headers.get('user-agent') || ''
+  const domain = /^(www\.)?tacco\.online$/i.test(url.hostname.toLowerCase())
+    ? 'tacco.online'
+    : 'sync.tuanzhang.site'
   // waitUntil 异步落库,绝不阻塞下载;失败仅记日志
   ctx.waitUntil(
-    recordSiteDownload(env.DB, device, ip, ua, nowIso()).catch((e) =>
+    recordSiteDownload(env.DB, device, ip, ua, nowIso(), domain).catch((e) =>
       console.error('[r2] site_download record failed:', e),
     ),
   )

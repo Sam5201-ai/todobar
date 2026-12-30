@@ -646,6 +646,7 @@
         const x0 = n > 1 ? Math.max(padL, x(i) - hitW / 2) : padL
         let tipHtml = `<b>${esc(labels[i])}</b>` + series.map((s) => `<br><span class="sw" style="background:${s.color}"></span>${esc(s.name)}:${fmt(s.data[i])}`).join('')
         if (hasBars) tipHtml += `<br><span class="sw" style="background:${opts.bars.color}"></span>${esc(opts.bars.name)}:${fmt(opts.bars.data[i])}`
+        if (typeof opts.extraTips === 'function') tipHtml += opts.extraTips(i)
         out += `<rect class="chart-hit" x="${x0.toFixed(1)}" y="${padT}" width="${hitW.toFixed(1)}" height="${ih}" fill="transparent" data-tip="${esc(tipHtml)}"/>`
       }
       out += '</svg>'
@@ -962,6 +963,24 @@
           </div>
         </div>`
 
+      // 分官网域名明细:总量保持原口径,域名维度单独展示
+      const domainLabel = (dom) => dom === 'tacco.online' ? 'tacco.online（新域）' : dom === 'sync.tuanzhang.site' ? 'sync.tuanzhang.site（旧站）' : '历史未标注'
+      const domainBreakdownHtml = (d) => {
+        const list = d.funnelDomains || []
+        if (!list.length) return ''
+        const rows = list.map((x) => `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid var(--line,#eee);font-size:12px"><span style="min-width:172px;color:var(--text-2)">${domainLabel(x.domain)}</span><span style="margin-left:auto;color:var(--text-1)">访客 ${fmt(x.visitors)} · 进入 ${fmt(x.clicks)} · 下载 ${fmt(x.downloads)} · 安装(可归因) ${fmt(x.installs)}</span></div>`).join('')
+        return `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;color:var(--text-3)">按官网域名查看明细（安装数为可归因估算）</summary><div style="margin-top:6px">${rows}</div></details>`
+      }
+      const domainTipHtml = (t, i) => {
+        const by = t.byDomain || {}
+        const doms = t.domains || ['sync.tuanzhang.site', 'tacco.online', '']
+        const rows = doms.map((dom) => {
+          const v = by[dom]
+          if (!v) return ''
+          return `<br><span style="display:inline-block;width:7px;height:7px;border-radius:2px;background:#94a3b8;margin-right:4px"></span>${domainLabel(dom)}：访问 ${fmt(v.pageviews[i])} / 下载 ${fmt(v.downloadClicks[i])}`
+        }).filter(Boolean).join('')
+        return rows ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.22);font-size:11px;color:#ffffff">${rows}</div>` : ''
+      }
       const f = d.funnel
       const rate = (a, b) => (b > 0 ? ((a / b) * 100).toFixed(1) + '%' : '—')
       const perVisit = f.visitors ? (f.clicks / f.visitors).toFixed(1) : '—'
@@ -987,15 +1006,16 @@
             }).join('')}
           </div>
           <div class="legend" style="margin-top:8px"><span class="item" style="color:var(--text-3)">设备安装率 ${installRate}(安装数/访客数) · 注册率 ${regRate}(注册数/安装数)</span></div>
+          ${domainBreakdownHtml(d)}
         </div>`
 
       const siteCard = `
         <div class="card card-pad">
-          <div class="card-title">下载站流量趋势 <span class="hint">每日独立设备数（页面访问 / 下载,按设备指纹去重）</span></div>
+          <div class="card-title">下载站流量趋势 <span class="hint">每日独立设备数（页面访问 / 下载,按设备指纹去重；悬浮查看分域名明细）</span></div>
           ${lineChartSvg(labels, [
         { name: '页面访问', color: CHART_COLORS[0], data: t.pageviews, area: true },
         { name: '下载', color: CHART_COLORS[1], data: t.downloadClicks },
-      ], { w: 980, height: 240 })}
+      ], { w: 980, height: 240, extraTips: (i) => domainTipHtml(t, i) })}
           <div class="legend"><span class="item"><span class="sw" style="background:#1d7ef0"></span>页面访问(独立设备)</span><span class="item"><span class="sw" style="background:#f59e0b"></span>下载(独立设备)</span></div>
         </div>`
 

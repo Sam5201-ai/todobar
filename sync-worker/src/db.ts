@@ -1,4 +1,4 @@
-import type { D1Database } from '@cloudflare/workers-types'
+import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -173,6 +173,7 @@ CREATE TABLE IF NOT EXISTS analytics_events (
   sess        TEXT    NOT NULL DEFAULT '',
   ip          TEXT    NOT NULL DEFAULT '',
   meta        TEXT    NOT NULL DEFAULT '',
+  domain      TEXT    NOT NULL DEFAULT '',
   ts          TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON analytics_events(ts);
@@ -194,6 +195,7 @@ CREATE TABLE IF NOT EXISTS site_downloads (
   device TEXT NOT NULL DEFAULT '',
   ip     TEXT NOT NULL DEFAULT '',
   ua     TEXT NOT NULL DEFAULT '',
+  domain TEXT NOT NULL DEFAULT '',
   ts     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_site_dl_ts ON site_downloads(ts);
@@ -367,7 +369,7 @@ function splitSqlStatements(sql: string): string[] {
 
 // Schema 版本号:任何表结构/补列/回填逻辑变更时必须同步 +1,
 // 否则已写标记的线上库会走快速通道跳过全量 applySchema,新结构不会被补上。
-const SCHEMA_VERSION = '2026-12-10.2'
+const SCHEMA_VERSION = '2026-12-28.1'
 
 /**
  * Idempotently create the schema. Safe to call on every cold start.
@@ -428,6 +430,8 @@ export async function applySchema(db: D1Database): Promise<string[]> {
     'ALTER TABLE analytics_events ADD COLUMN device TEXT NOT NULL DEFAULT \'\'',
     'ALTER TABLE analytics_events ADD COLUMN sess TEXT NOT NULL DEFAULT \'\'',
     'ALTER TABLE analytics_events ADD COLUMN ip TEXT NOT NULL DEFAULT \'\'',
+    "ALTER TABLE analytics_events ADD COLUMN domain TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE site_downloads ADD COLUMN domain TEXT NOT NULL DEFAULT ''",
   ]
   for (const sql of alters) {
     try {
@@ -848,6 +852,23 @@ export async function updateUserProfile(
     .prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`)
     .bind(...params, id)
     .run()
+}
+
+/** 修改登录邮箱:仅改 users.email,用户 id / 密码哈希 / 会员状态全部保持不变。 */
+export function updateUserEmailStmt(
+  db: D1Database,
+  id: string,
+  newEmail: string,
+): D1PreparedStatement {
+  return db.prepare('UPDATE users SET email = ? WHERE id = ?').bind(newEmail, id)
+}
+
+export async function updateUserEmail(
+  db: D1Database,
+  id: string,
+  newEmail: string,
+): Promise<void> {
+  await updateUserEmailStmt(db, id, newEmail).run()
 }
 
 export async function getUserByEmail(db: D1Database, email: string): Promise<UserRow | null> {

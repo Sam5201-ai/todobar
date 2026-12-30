@@ -70,6 +70,28 @@ const FILTERS: { key: 'all' | EntryKind; label: LocaleKey }[] = [
   { key: 'shot', label: 'archive.kind.shot' },
 ]
 
+/** 归档页类型筛选记忆：PageShell 关闭即卸载组件，用 localStorage 跨打开保留上次选中项。 */
+const FILTER_STORE_KEY = 'todobar.archive.filter.v1'
+const VALID_FILTERS = new Set<string>(FILTERS.map((f) => f.key))
+
+function readSavedFilter(): 'all' | EntryKind {
+  try {
+    const v = localStorage.getItem(FILTER_STORE_KEY)
+    if (v && VALID_FILTERS.has(v)) return v as 'all' | EntryKind
+  } catch {
+    /* 隐私模式/存储不可用回退全部 */
+  }
+  return 'all'
+}
+
+function saveFilter(v: 'all' | EntryKind): void {
+  try {
+    localStorage.setItem(FILTER_STORE_KEY, v)
+  } catch {
+    /* 忽略写入失败 */
+  }
+}
+
 function noteSummary(n: Note): string {
   const texts = (n.items ?? [])
     .map((i) => i.text)
@@ -108,16 +130,48 @@ const ORIGIN_LABEL: Record<ArchiveEntry['origin'], LocaleKey> = {
   both: 'archive.origin.both',
 }
 
-export default function ArchiveView({ onCountChange }: { onCountChange?: (n: number) => void }) {
+/** 恢复按钮悬停提示：按实际恢复目标区分（晾衣绳 / 桌面 / 两者），与恢复 toast 同源。 */
+const RESTORE_TIP: Record<ArchiveEntry['origin'], LocaleKey> = {
+  rope: 'archive.restoreTip.rope',
+  desktop: 'archive.restoreTip.desktop',
+  both: 'archive.restoreTip.both',
+}
+
+export default function ArchiveView({
+  onCountChange,
+  onToast,
+}: {
+  onCountChange?: (n: number) => void
+  onToast?: (kind: 'ok' | 'err', text: string) => void
+}) {
   const [cards, setCards] = useState<ClotheslineCard[]>([])
   const [notesTick, setNotesTick] = useState(0)
-  const [filter, setFilter] = useState<'all' | EntryKind>('all')
+  const [filter, setFilter] = useState<'all' | EntryKind>(readSavedFilter)
   /** 「随手记」tab 下的分类筛选（'all'=全部分类 / '__none__'=未分类 / 其他=分类名）。 */
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [loading, setLoading] = useState(true)
   /** 展开详情的条目（单开手风琴）：便利签/随手记点击可看完整内容。 */
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
+  /** 待二次确认的永久删除条目：null = 无确认弹窗。 */
+  const [pendingDelete, setPendingDelete] = useState<ArchiveEntry | null>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const timelineRef = useRef<HTMLDivElement>(null)
   const { t, locale } = useI18n()
+
+  /** 恢复按钮悬停时按滚动容器实测剩余空间决定提示浮窗朝上/朝下，
+   *  避免用 nth-last-child 猜测导致首条（或滚动后任意条目）被 overflow 裁切。 */
+  const placeRestoreTip = useCallback((btn: HTMLButtonElement) => {
+    const tl = timelineRef.current
+    if (!tl) return
+    const br = btn.getBoundingClientRect()
+    const tr = tl.getBoundingClientRect()
+    const tip = btn.querySelector<HTMLElement>('.arch-act-tip')
+    const need = (tip?.offsetHeight ?? 28) + 12 // 7px 间距 + 5px 箭头 + 余量
+    const below = tr.bottom - br.bottom
+    const above = br.top - tr.top
+    const placement = below >= need || below >= above ? 'bottom' : 'top'
+    btn.dataset.tipPlacement = placement
+  }, [])
 
   /** 便签侧数据来自 localStorage；events/storage 双通道刷新（与绳窗同策略）。 */
   useEffect(() => {
@@ -168,6 +222,11 @@ export default function ArchiveView({ onCountChange }: { onCountChange?: (n: num
   useEffect(() => {
     void reload()
   }, [reload])
+
+  // 类型筛选即时落盘（不等卸载，异常关闭也不会丢上次选择）。
+  useEffect(() => {
+    saveFilter(filter)
+  }, [filter])
 
   // 便签列表每次 notesTick 重读（notes-changed/storage 触发）。
   const archivedNotes = useMemo(() => {
@@ -358,23 +417,28 @@ export default function ArchiveView({ onCountChange }: { onCountChange?: (n: num
 
   /** 恢复 = 回到归档前位置：便利签桌面+绳上一体还原；随手记/番茄回绳上原 order 位。
    *  桌面便签（非折叠态归档的）恢复后需重新开窗——unarchiveNote 只改数据不开窗。 */
-  const handleRestore = useCallback((e: ArchiveEntry) => {
-    if (e.kind === 'note') {
-      if (e.noteId) {
-        unarchiveNote(e.noteId)
-        // 原在桌面（非折叠）的便签：恢复即重开桌面窗口（与启动恢复同一 Rust 命令）。
-        const note = getNotes().find((n) => n.id === e.noteId)
-        if (note && !note.collapsed) {
-          void invoke('notes_open_window', { noteId: e.noteId }).catch(() => undefined)
+  const handleRestore = useCallback(
+    (e: ArchiveEntry) => {
+      if (e.kind === 'note') {
+        if (e.noteId) {
+          unarchiveNote(e.noteId)
+          // 原在桌面（非折叠）的便签：恢复即重开桌面窗口（与启动恢复同一 Rust 命令）。
+          const note = getNotes().find((n) => n.id === e.noteId)
+          if (note && !note.collapsed) {
+            void invoke('notes_open_window', { noteId: e.noteId }).catch(() => undefined)
+          }
         }
+        if (e.cardId) void clUnarchiveCard(e.cardId).catch(() => undefined)
+      } else if (e.cardId) {
+        void clUnarchiveCard(e.cardId).catch(() => undefined)
       }
-      if (e.cardId) void clUnarchiveCard(e.cardId).catch(() => undefined)
-    } else if (e.cardId) {
-      void clUnarchiveCard(e.cardId).catch(() => undefined)
-    }
-  }, [])
+      // 明确告知恢复到哪里，避免「点了恢复却不知道内容去了哪」。
+      onToast?.('ok', t(`archive.restored.${e.origin}` as LocaleKey))
+    },
+    [onToast, t],
+  )
 
-  /** 删除 = 永久删除（按钮本身即确认，无二次弹窗）：便签 removeNote + 绳卡物理清除。 */
+  /** 删除 = 永久删除（由确认弹窗触发）：便签 removeNote + 绳卡物理清除。 */
   const handleDelete = useCallback((e: ArchiveEntry) => {
     if (e.kind === 'note') {
       if (e.noteId) removeNote(e.noteId)
@@ -406,8 +470,18 @@ export default function ArchiveView({ onCountChange }: { onCountChange?: (n: num
     if (filter !== 'text') setCategoryFilter('all')
   }, [filter])
 
+  // 删除确认弹窗 Esc 关闭
+  useEffect(() => {
+    if (!pendingDelete) return
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setPendingDelete(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [pendingDelete])
+
   return (
-    <div className="arch-root">
+    <div className="arch-root" ref={rootRef}>
       <div className="arch-filters">
         {FILTERS.map((f) => (
           <button
@@ -454,7 +528,7 @@ export default function ArchiveView({ onCountChange }: { onCountChange?: (n: num
             : t('archive.empty')}
         </div>
       ) : (
-        <div className="arch-timeline">
+        <div className="arch-timeline" ref={timelineRef}>
           {visible.map((e) => {
             // 便利签/随手记：点击条目展开完整内容（summary 即全文，展开换多行呈现）。
             const canExpand = e.kind === 'note' || e.kind === 'text'
@@ -576,14 +650,24 @@ export default function ArchiveView({ onCountChange }: { onCountChange?: (n: num
                       {t('archive.edit')}
                     </button>
                   ) : null}
-                  <button type="button" className="arch-act" onClick={() => handleRestore(e)}>
+                  <button
+                    type="button"
+                    className="arch-act arch-act-restore"
+                    onClick={() => handleRestore(e)}
+                    onMouseEnter={(ev) => placeRestoreTip(ev.currentTarget)}
+                    onFocus={(ev) => placeRestoreTip(ev.currentTarget)}
+                    aria-label={t(RESTORE_TIP[e.origin])}
+                  >
                     <RotateCcw size={11} />
                     {t('archive.restore')}
+                    <span className="arch-act-tip" role="tooltip">
+                      {t(RESTORE_TIP[e.origin])}
+                    </span>
                   </button>
                   <button
                     type="button"
                     className="arch-act arch-act-danger"
-                    onClick={() => handleDelete(e)}
+                    onClick={() => setPendingDelete(e)}
                   >
                     <Trash2 size={11} />
                     {t('archive.delete')}
@@ -603,6 +687,47 @@ export default function ArchiveView({ onCountChange }: { onCountChange?: (n: num
           will-change:transform），它会成为 fixed 后代的包含块——不 portal 的话
           覆盖层永远被困在 384px 宽的 dock 条里，这就是上一版「只在桌面左侧
           显示一小条」的根因。body 无 transform，portal 后 fixed=真实视口。 */}
+      {/* 永久删除二次确认：portal 到 .page-panel（继承主窗主题变量，且不受归档列表滚动影响）。 */}
+      {pendingDelete && rootRef.current
+        ? createPortal(
+            <div
+              className="sheet-backdrop is-confirm"
+              onClick={(ev) => {
+                if (ev.target === ev.currentTarget) setPendingDelete(null)
+              }}
+            >
+              <div
+                className="sheet confirm-sheet"
+                role="dialog"
+                aria-label={t('archive.deleteConfirmTitle')}
+                onClick={(ev) => ev.stopPropagation()}
+              >
+                <div className="sheet-grip" aria-hidden="true" />
+                <div className="sheet-title">{t('archive.deleteConfirmTitle')}</div>
+                <p className="confirm-desc">
+                  {t('archive.deleteConfirmDesc', { title: pendingDelete.title })}
+                </p>
+                <button
+                  type="button"
+                  className="sheet-danger is-strong"
+                  onClick={() => {
+                    handleDelete(pendingDelete)
+                    setPendingDelete(null)
+                  }}
+                >
+                  {t('archive.deleteConfirmOk')}
+                </button>
+                <div className="sheet-actions">
+                  <button type="button" onClick={() => setPendingDelete(null)}>
+                    {t('common.cancel')}
+                  </button>
+                </div>
+              </div>
+            </div>,
+            rootRef.current.closest('.page-panel') ?? rootRef.current,
+          )
+        : null}
+
       {previewCardId
         ? createPortal(
             <div className="apv-root" onClick={() => void closeShotPreview()}>

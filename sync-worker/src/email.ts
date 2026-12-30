@@ -17,14 +17,56 @@ function defaultFrom(): string {
   return 'Tacco <noreply@ticktask.app>'
 }
 
+const CODE_TITLES: Record<string, string> = {
+  register: '注册验证码',
+  reset: '重置密码验证码',
+  change_old: '修改邮箱验证码(当前邮箱)',
+  change_new: '修改邮箱验证码(新邮箱)',
+}
+
+const CODE_SUBJECTS: Record<string, string> = {
+  register: 'Tacco 注册验证码',
+  reset: 'Tacco 密码重置验证码',
+  change_old: 'Tacco 修改邮箱验证码(当前邮箱)',
+  change_new: 'Tacco 修改邮箱验证码(新邮箱)',
+}
+
 function buildHtml(code: string, purpose: string): string {
-  const title = purpose === 'reset' ? '重置密码验证码' : '注册验证码'
+  const title = CODE_TITLES[purpose] || CODE_TITLES.register
   return `<div style="font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;max-width:420px;margin:0 auto;padding:24px;background:#f8fafc;border-radius:12px">
   <h2 style="color:#0f172a;margin:0 0 12px">Tacco 验证码</h2>
   <p style="color:#334155;font-size:14px;line-height:1.6">你好,你的${title}是:</p>
   <div style="font-size:28px;font-weight:700;letter-spacing:6px;color:#1d7ef0;margin:12px 0">${code}</div>
   <p style="color:#64748b;font-size:12px;line-height:1.6">该验证码 10 分钟内有效。若非本人操作,请忽略此邮件。</p>
 </div>`
+}
+
+/** 邮箱变更成功后的安全通知:发往旧邮箱,失败不影响主流程。 */
+export async function sendEmailChangedNotice(
+  env: MailEnv,
+  oldEmail: string,
+  newEmail: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const key = env.RESEND_API_KEY
+  if (!key) return { ok: false, error: '邮件服务未配置' }
+  const subject = 'Tacco 账号邮箱已变更'
+  const text = `你的 Tacco 账号登录邮箱已由 ${oldEmail} 变更为 ${newEmail}。若非本人操作,请立即修改密码。`
+  const html = `<div style="font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;max-width:420px;margin:0 auto;padding:24px;background:#f8fafc;border-radius:12px">
+  <h2 style="color:#0f172a;margin:0 0 12px">Tacco 账号邮箱已变更</h2>
+  <p style="color:#334155;font-size:14px;line-height:1.6">你的 Tacco 账号登录邮箱已由 <b>${oldEmail}</b> 变更为 <b>${newEmail}</b>。</p>
+  <p style="color:#64748b;font-size:12px;line-height:1.6">若非本人操作,请立即修改密码或联系客服。</p>
+</div>`
+  try {
+    const res = await fetch(RESEND_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify({ from: env.RESEND_FROM || defaultFrom(), to: oldEmail, subject, text, html }),
+    })
+    if (!res.ok) return { ok: false, error: `Resend ${res.status}` }
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, error: String((e as Error)?.message || e).slice(0, 120) }
+  }
 }
 
 /** 发送验证码邮件。成功返回 {ok:true};失败返回 {ok:false,error} 供接口回友好提示。 */
@@ -39,7 +81,7 @@ export async function sendCodeEmail(
     console.error('[email] RESEND_API_KEY 未配置,无法发信')
     return { ok: false, error: '邮件服务未配置,暂不能发送验证码' }
   }
-  const subject = purpose === 'reset' ? 'Tacco 密码重置验证码' : 'Tacco 注册验证码'
+  const subject = CODE_SUBJECTS[purpose] || CODE_SUBJECTS.register
   const from = env.RESEND_FROM || defaultFrom()
   try {
     const res = await fetch(RESEND_ENDPOINT, {

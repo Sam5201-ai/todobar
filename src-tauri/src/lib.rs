@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -11,7 +11,6 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 mod notes;
 mod screenshot;
@@ -20,6 +19,12 @@ mod ocr;
 mod clothesline;
 mod capabilities;
 mod quick_note;
+mod meeting_minutes;
+mod file_desk;
+#[cfg(target_os = "macos")]
+mod file_desk_mac;
+mod shortcut_guard;
+mod shortcut_registry;
 
 /// **所有窗口**共用的 WebView2 启动参数。
 ///
@@ -939,6 +944,46 @@ fn init_data_dir(app: tauri::AppHandle) -> Result<String, String> {
     Ok("todobar.db".to_string())
 }
 
+/// 账号分库身份由邮箱哈希升级为 uid 哈希:一次性重命名旧库文件(.db/-wal/-shm)。
+/// 仅在应用启动、SQLite 连接打开前调用;目标已存在则不覆盖并返回错误,由前端保留旧指针。
+#[tauri::command]
+fn migrate_profile_db_tag(
+    app: tauri::AppHandle,
+    from_tag: String,
+    to_tag: String,
+    db_key: String,
+) -> Result<bool, String> {
+    if from_tag == to_tag || !from_tag.starts_with("u-") || !to_tag.starts_with("u-") {
+        return Ok(false)
+    }
+    let cfg = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("无法定位应用数据目录: {e}"))?;
+    let dir = if db_key.starts_with("todobar_data/") || db_key.starts_with("sqlite:todobar_data/") {
+        cfg.join("todobar_data")
+    } else {
+        cfg
+    };
+    let stem = db_key.rsplit('/').next().unwrap_or("todobar.db");
+    let stem = stem.strip_prefix("sqlite:").unwrap_or(stem);
+    let base = stem.strip_suffix(".db").unwrap_or("todobar");
+    let mut migrated = false;
+    for ext in ["", "-wal", "-shm"] {
+        let src = dir.join(format!("{base}.{from_tag}.db{ext}"));
+        let dst = dir.join(format!("{base}.{to_tag}.db{ext}"));
+        if !src.exists() {
+            continue
+        }
+        if dst.exists() {
+            return Err(format!("目标账号库已存在({}),取消迁移避免覆盖", dst.display()))
+        }
+        std::fs::rename(&src, &dst).map_err(|e| format!("账号库重命名失败: {e}"))?;
+        migrated = true
+    }
+    Ok(migrated)
+}
+
 /// 扫描常见位置,找出包含 todobar.db 的目录,辅助用户找回误丢失的数据。
 #[tauri::command]
 fn scan_data_locations(app: tauri::AppHandle) -> Result<String, String> {
@@ -1115,11 +1160,28 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 快捷键录入期总闸：前端任意 ShortcutField 进入编辑态时暂停（注销全部全局热键），
+/// 退出编辑时恢复（统一重新注册），避免 OS 层吞掉正在录入的按键。
+#[tauri::command]
+fn set_global_shortcuts_paused(
+    app: tauri::AppHandle,
+    registry: tauri::State<'_, shortcut_registry::GlobalShortcutRegistry>,
+    paused: bool,
+) {
+    if paused {
+        registry.pause(&app);
+    } else {
+        registry.resume(&app);
+    }
+}
+
 fn setup_global_shortcuts(app: &tauri::App) {
     // 主开关键:从磁盘偏好(~/.ticktask/prefs.json 的 sidebar.toggleWindowShortcut)读取,
-    // 读不到 / 为空时回退默认 CommandOrControl+Shift+T。这样用户改过的快捷键在重启后依然生效。
+    // 字段缺失时回退默认 CommandOrControl+Shift+T；用户显式清空(空串)则不注册。
     let primary = read_toggle_window_shortcut();
-    register_toggle_shortcut(app, &primary);
+    if !primary.is_empty() {
+        register_toggle_shortcut(app, &primary);
+    }
     // 把当前生效键记进托管状态,便于设置页修改时先注销旧键。
     {
         let state = app.state::<ToggleWindowShortcutState>();
@@ -1132,18 +1194,16 @@ fn setup_global_shortcuts(app: &tauri::App) {
         register_toggle_shortcut(app, secondary);
     }
     // 托盘菜单的快捷键显示文字与当前生效键保持一致(用户已改过快捷键时不再显示默认键)。
-    update_tray_toggle_accelerator(app.handle(), &primary);
+    update_tray_toggle_accelerator(app.handle(), if primary.is_empty() { None } else { Some(&primary) });
 }
 
-/// 读取用户配置的「打开 / 关闭窗口」快捷键;无配置或为空时回退默认。
+/// 读取用户配置的「打开 / 关闭窗口」快捷键。
+/// 仅字段缺失（老用户）回退默认；用户显式清空（空串）返回空，不注册主开关键。
 fn read_toggle_window_shortcut() -> String {
     let map = read_prefs_map();
     if let Some(serde_json::Value::Object(sidebar)) = map.get("sidebar") {
         if let Some(serde_json::Value::String(s)) = sidebar.get("toggleWindowShortcut") {
-            let s = s.trim().to_string();
-            if !s.is_empty() {
-                return s;
-            }
+            return s.trim().to_string();
         }
     }
     "CommandOrControl+Shift+T".to_string()
@@ -1152,11 +1212,14 @@ fn read_toggle_window_shortcut() -> String {
 /// 注册一个「打开 / 关闭窗口」全局快捷键(按下触发 todobar-tray-toggle 事件)。
 fn register_toggle_shortcut(app: &tauri::App, shortcut: &str) {
     let sc = shortcut.to_string();
-    let result = app.global_shortcut().on_shortcut(sc.as_str(), move |app, _sc, event| {
-        if event.state() == ShortcutState::Pressed {
+    let registry = app.state::<shortcut_registry::GlobalShortcutRegistry>();
+    let result = registry.bind(
+        app.handle(),
+        &sc,
+        Arc::new(move |app| {
             emit_to_main(app, TRAY_TOGGLE_EVENT);
-        }
-    });
+        }),
+    );
     match result {
         Ok(()) => append_app_log(&format!("toggle window shortcut registered: {sc}")),
         Err(e) => append_app_log(&format!("failed to register toggle window shortcut {sc}: {e}")),
@@ -1169,12 +1232,12 @@ fn normalize_shortcut(s: &str) -> String {
 }
 
 /// 更新托盘菜单中「打开 / 关闭 Tacco」项的快捷键显示文字(纯展示,实际由全局快捷键触发)。
-fn update_tray_toggle_accelerator(app: &tauri::AppHandle, shortcut: &str) {
-    // Tauri 加速器格式用 CmdOrCtrl,而非 CommandOrControl。
-    let accel = shortcut.replace("CommandOrControl", "CmdOrCtrl");
+fn update_tray_toggle_accelerator(app: &tauri::AppHandle, shortcut: Option<&str>) {
+    // Tauri 加速器格式用 CmdOrCtrl,而非 CommandOrControl；None 表示不设置快捷键。
+    let accel = shortcut.map(|s| s.replace("CommandOrControl", "CmdOrCtrl"));
     if let Some(tray) = app.tray_by_id("todobar") {
         if let (Ok(toggle), Ok(settings), Ok(quit)) = (
-            MenuItem::with_id(app, "toggle", "打开 / 关闭 Tacco", true, Some(accel.clone())),
+            MenuItem::with_id(app, "toggle", "打开 / 关闭 Tacco", true, accel.as_deref()),
             MenuItem::with_id(app, "settings", "设置", true, None::<&str>),
             MenuItem::with_id(app, "quit", "退出 Tacco", true, None::<&str>),
         ) {
@@ -1192,24 +1255,44 @@ fn set_toggle_window_shortcut(
     state: tauri::State<'_, ToggleWindowShortcutState>,
     shortcut: String,
 ) -> Result<(), String> {
-    let gs = app.global_shortcut();
-    // 注销当前生效的键。
-    if let Some(prev) = state.current.lock().unwrap().take() {
-        let _ = gs.unregister(prev.as_str());
-    }
     let sc = shortcut.trim().to_string();
+    // 静态禁用规则先于注销旧键执行，避免拒绝时把旧键一起弄丢。
+    if let Some(reason) = crate::shortcut_guard::disallowed_global_shortcut(&sc) {
+        return Err(format!("窗口快捷键 “{sc}” 不可用：{reason}"));
+    }
+    let registry = app.state::<shortcut_registry::GlobalShortcutRegistry>();
+    // 注销当前生效的键。
+    let prev = state.current.lock().unwrap().take();
+    if let Some(p) = prev.as_deref() {
+        if !p.trim().is_empty() {
+            registry.unbind(&app, p);
+        }
+    }
     if sc.is_empty() {
-        update_tray_toggle_accelerator(&app, "CommandOrControl+Shift+T");
+        *state.current.lock().unwrap() = None;
+        update_tray_toggle_accelerator(&app, None);
         return Ok(());
     }
-    gs.on_shortcut(sc.as_str(), move |app, _sc, event| {
-        if event.state() == ShortcutState::Pressed {
-            emit_to_main(app, TRAY_TOGGLE_EVENT);
+    let bind = |app: &tauri::AppHandle, sc: &str| {
+        registry.bind(
+            app,
+            sc,
+            Arc::new(move |app| {
+                emit_to_main(app, TRAY_TOGGLE_EVENT);
+            }),
+        )
+    };
+    if let Err(e) = bind(&app, &sc) {
+        // 注册失败回滚旧键，避免配置与实际生效脱节。
+        if let Some(p) = prev.as_deref() {
+            if !p.trim().is_empty() && bind(&app, p).is_ok() {
+                append_app_log(&format!("[shortcut] 窗口快捷键注册失败，已回滚旧键: {p}"));
+            }
         }
-    })
-    .map_err(|e| format!("窗口快捷键 “{sc}” 注册失败: {e}"))?;
+        return Err(e);
+    }
     *state.current.lock().unwrap() = Some(sc.clone());
-    update_tray_toggle_accelerator(&app, &sc);
+    update_tray_toggle_accelerator(&app, Some(&sc));
     Ok(())
 }
 
@@ -1228,33 +1311,32 @@ fn register_screenshot_shortcuts(
     shot: String,
     pin: String,
 ) -> Result<(), String> {
-    let gs = app.global_shortcut();
+    // 静态禁用规则先于注销旧键执行，与待办设置页 / 桌面文件整理保持同一套规则。
+    for sc in [&shot, &pin] {
+        if let Some(reason) = crate::shortcut_guard::disallowed_global_shortcut(sc) {
+            return Err(format!("截图快捷键 “{sc}” 不可用：{reason}"));
+        }
+    }
 
-    // 收集需要注销的快捷键:上一轮托管 + 本次传入的上一批。
-    let mut to_unreg: Vec<String> = unregister.into_iter().filter(|s| !s.trim().is_empty()).collect();
-    {
+    let registry = app.state::<shortcut_registry::GlobalShortcutRegistry>();
+    // 注册前快照当前生效键，失败时回滚，避免拒绝后旧键一起失效。
+    let prev_managed: Vec<(String, &'static str)> = {
         let prev = state.managed.lock().unwrap();
-        for s in prev.iter() {
-            if !to_unreg.contains(s) {
-                to_unreg.push(s.clone());
-            }
-        }
-    }
-    for s in &to_unreg {
-        let _ = gs.unregister(s.as_str());
-    }
+        prev.iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), if i == 0 { "shot" } else { "pin" }))
+            .collect()
+    };
 
-    let mut managed: Vec<String> = Vec::new();
-    for (sc, kind) in [(shot, "shot"), (pin, "pin")] {
-        if sc.trim().is_empty() {
-            continue;
-        }
+    let bind = |sc: &str, kind: &str| -> Result<(), String> {
         let k = kind.to_string();
         // 注册失败=多半被另一个实例/软件占用(同一热键全局唯一)。旧实现把错误
         // 只回给前端,日志里查无对证;这里落 app.log,便于区分「热键没注册上」
         // 与「注册上了但窗口没进前台」两类完全不同的故障。
-        if let Err(e) = gs.on_shortcut(sc.as_str(), move |app, _sc, event| {
-            if event.state() == ShortcutState::Pressed {
+        registry.bind(
+            &app,
+            sc,
+            Arc::new(move |app| {
                 // [DIAG] 触发瞬间的光标坐标(最接近用户操作时刻),用于对比命令执行时的光标。
                 crate::append_app_log(&format!(
                     "[shot][DIAG] hotkey kind={} cursor={:?} t={}",
@@ -1266,10 +1348,35 @@ fn register_screenshot_shortcuts(
                         .unwrap_or(0)
                 ));
                 let _ = app.emit_to("main", "screenshot-trigger", k.clone());
-            }
-        }) {
+            }),
+        )
+    };
+
+    // 收集需要注销的快捷键:上一轮托管 + 本次传入的上一批。
+    let mut to_unreg: Vec<String> = unregister.into_iter().filter(|s| !s.trim().is_empty()).collect();
+    for (s, _) in &prev_managed {
+        if !to_unreg.contains(s) {
+            to_unreg.push(s.clone());
+        }
+    }
+    for s in &to_unreg {
+        registry.unbind(&app, s.as_str());
+    }
+
+    let mut managed: Vec<String> = Vec::new();
+    for (sc, kind) in [(shot, "shot"), (pin, "pin")] {
+        let sc = sc.trim().to_string();
+        if sc.is_empty() {
+            continue;
+        }
+        if let Err(e) = bind(&sc, kind) {
             crate::append_app_log(&format!("[shot] hotkey REGISTER FAILED {kind}={sc}: {e}"));
-            return Err(format!("快捷键 “{sc}” 注册失败: {e}"));
+            // 回滚旧键
+            for (old, old_kind) in &prev_managed {
+                let _ = bind(old, old_kind);
+            }
+            *state.managed.lock().unwrap() = prev_managed.into_iter().map(|(s, _)| s).collect();
+            return Err(e);
         }
         crate::append_app_log(&format!("[shot] hotkey registered {kind}={sc}"));
         managed.push(sc);
@@ -2071,6 +2178,7 @@ pub fn run() {
         .manage(screenshot::AppState::default())
         .manage(ScreenshotShortcutState::default())
         .manage(ToggleWindowShortcutState::default())
+        .manage(shortcut_registry::GlobalShortcutRegistry::default())
         .manage(WidgetState::default())
         .manage(notes::NoteShortcutState::default())
         .manage(notes::ArchiveShortcutState::default())
@@ -2080,6 +2188,8 @@ pub fn run() {
         .manage(quick_note::QuickNoteShortcutState::default())
         .manage(quick_note::QuickNoteShowIntent::default())
         .manage(quick_note::QuickNotePendingEdit::default())
+        .manage(file_desk::FileDeskShortcutState::default())
+        .manage(meeting_minutes::MeetingMinutesShowIntent::default())
         // 窗口生命周期日志 + 主窗口关闭拦截(改为隐藏,托盘应用标准做法):
         // 之前截图流程若误触发主窗口关闭,进程随最后一个窗口销毁直接退出,
         // 表现为「应用整个消失」。现在主窗口 close 一律拦截成 hide 并留日志。
@@ -2134,6 +2244,7 @@ pub fn run() {
             set_pref,
             clear_webview_cache,
             init_data_dir,
+            migrate_profile_db_tag,
             scan_data_locations,
             screenshot::stash_image,
             screenshot::take_image,
@@ -2164,6 +2275,7 @@ pub fn run() {
             ocr::ocr_status,
             register_screenshot_shortcuts,
             set_toggle_window_shortcut,
+            set_global_shortcuts_paused,
             show_main_window,
             open_salary_widget,
             close_salary_widget,
@@ -2182,6 +2294,11 @@ pub fn run() {
             quick_note::quick_note_open_for_edit,
             quick_note::quick_note_take_pending_edit,
             quick_note::register_quick_note_shortcut,
+            meeting_minutes::meeting_minutes_open,
+            meeting_minutes::meeting_minutes_hide,
+            meeting_minutes::meeting_minutes_resize,
+            meeting_minutes::meeting_minutes_take_show_intent,
+            meeting_minutes::meeting_minutes_write_bytes,
             clothesline::clothesline_add_archived_card,
             clipboard::clipboard_list,
             clipboard::clipboard_delete,
@@ -2243,7 +2360,37 @@ pub fn run() {
             clothesline::clothesline_get_card_usage,
             clothesline::cl_copy_card_image,
             clothesline::cl_save_original,
-            clothesline::cl_read_original
+            clothesline::cl_read_original,
+            file_desk::file_desk_get_state,
+            file_desk::file_desk_set_enabled,
+            file_desk::file_desk_set_mode,
+            file_desk::file_desk_set_schedule,
+            file_desk::file_desk_set_dir,
+            file_desk::file_desk_set_option,
+            file_desk::file_desk_pause,
+            file_desk::file_desk_group_create,
+            file_desk::file_desk_group_rename,
+            file_desk::file_desk_group_delete,
+            file_desk::file_desk_entry_group,
+            file_desk::file_desk_reorder,
+            file_desk::register_file_desk_open_shortcut,
+            file_desk::register_file_desk_sweep_shortcut,
+            file_desk::file_desk_rename_entry,
+            file_desk::file_desk_duplicate,
+            file_desk::file_desk_trash,
+            file_desk::file_desk_undo_trash,
+            file_desk::file_desk_restore,
+            file_desk::file_desk_restore_all,
+            file_desk::file_desk_open_entry,
+            file_desk::file_desk_open_dir,
+            file_desk::file_desk_reveal_entry,
+            file_desk::file_desk_copy_path,
+            file_desk::file_desk_copy_files,
+            file_desk::file_desk_drag_out,
+            file_desk::file_desk_plan_current_desktop,
+            file_desk::file_desk_execute_plan,
+            file_desk::file_desk_thumbnail,
+            file_desk::file_desk_log_frontend,
         ])
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -2301,6 +2448,8 @@ pub fn run() {
             ocr::warmup_async();
             // 启动后台剪贴板监听(监听线程随进程存活,不随窗口开关而停)。
             clipboard::start_monitor(app.handle().clone());
+            // 桌面文件整理 watcher(内部按开关/主窗可见/暂停态决定是否真正接管)。
+            file_desk::start_watcher(app.handle().clone());
 
             // [0.4.10] 自启动注册表自愈:清理 productName 改名前遗留的旧条目,
             // 并按持久化偏好无条件重写当前 exe 路径(修复「开机自启旧版本」)。

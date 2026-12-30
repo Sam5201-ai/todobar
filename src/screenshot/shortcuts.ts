@@ -5,15 +5,17 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { getSettings } from './store';
+import type { ScreenshotSettings } from './types';
 import { isFullAccess, loadAccount } from '../account';
 import { OVERLAY_LABEL, shotLog, startCapture, pinFromClipboardOrLast } from './bridge';
 
 let lastApplied: { shot: string; pin: string } | null = null;
 let initialized = false;
 
-/** 根据当前设置注册 / 注销全局快捷键。返回是否成功(失败多为冲突)。 */
-export async function applyShortcuts(): Promise<{ ok: boolean; error?: string }> {
-  const s = getSettings();
+/** 根据当前设置注册 / 注销全局快捷键。返回是否成功(失败多为冲突)。
+ *  override 用于「先注册成功、再落盘」：传入待生效的新设置，不改动本地存储。 */
+export async function applyShortcuts(override?: ScreenshotSettings): Promise<{ ok: boolean; error?: string }> {
+  const s = override ?? getSettings();
   const unregister = lastApplied ? [lastApplied.shot, lastApplied.pin] : [];
   // 会员闸门:非会员强制注销快捷键,截图 / 贴图功能不可用。
   if (!isFullAccess(loadAccount())) {
@@ -51,6 +53,18 @@ export async function applyShortcuts(): Promise<{ ok: boolean; error?: string }>
     lastApplied = { shot: s.shotShortcut, pin: s.pinShortcut };
     return { ok: true };
   } catch (e) {
+    // 注册失败：尽力恢复上一次已生效的快捷键，避免旧键也一起失效。
+    if (lastApplied) {
+      try {
+        await invoke('register_screenshot_shortcuts', {
+          unregister: [],
+          shot: lastApplied.shot,
+          pin: lastApplied.pin,
+        });
+      } catch {
+        /* 回滚失败忽略 */
+      }
+    }
     return { ok: false, error: String(e) };
   }
 }

@@ -4,13 +4,23 @@
 // - 非编辑态:置灰只读文本框,显示当前快捷键(键盘缩写),双击进入编辑;
 // - 编辑态:窗口级捕获按键录制组合键,Esc = 取消编辑;右侧 ✓ 保存 / ✕ 取消,
 //   点 ✓ 才把新值交给 onCommit 生效;
-// - 编辑中即时冲突校验(通过 conflictFor 回调),点 ✓ 时再拦截一次。
+// - 录入过程不拦截、不标红；点 ✓ 保存时才通过 conflictFor 做冲突校验。
 // - 保存结果统一走 onToast(与设置页 toast 样式 / 位置 / 自动关闭一致)。
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Check, X } from 'lucide-react'
+import { invoke } from '@tauri-apps/api/core'
+import { Check, Eraser, X } from 'lucide-react'
 import { VipBadge } from './VipBadge'
 import { isMac } from './platformCapabilities'
 import { t } from './i18n'
+
+// 录入期总闸：全局热键由 Rust RegisterHotKey 在系统级分发，前端 preventDefault 拦不住。
+// 任意快捷键字段进入编辑态即暂停全部全局热键动作，保存/取消/卸载后恢复；计数避免多字段交错。
+let editingFields = 0
+function syncShortcutPause() {
+  void invoke('set_global_shortcuts_paused', { paused: editingFields > 0 }).catch(() => {
+    /* 非 Tauri 环境忽略 */
+  })
+}
 
 // 单独的修饰键(不作为组合主键)。
 const MODIFIER_KEYS = new Set([
@@ -70,12 +80,14 @@ export function ShortcutField({
   onLocked,
   /** 是否在标签右侧显示 VIP 角标。 */
   vip = false,
+  /** 允许留空:编辑态提供「清空」按钮,空值不拦截冲突校验。 */
+  allowEmpty = false,
 }: {
   label: string
   value: string
-  /** 保存时调用,传入用户录制得到的快捷键串(已 trim)。 */
+  /** 保存时调用,传入用户录制得到的快捷键串(已 trim);清空时传 ''。 */
   onCommit: (v: string) => void | Promise<void>
-  /** 返回冲突原因字符串,无冲突返回 null。编辑中即时调用,点 ✓ 再拦一次。 */
+  /** 点 ✓ 保存时调用，返回冲突原因字符串,无冲突返回 null。 */
   conflictFor?: (draft: string) => string | null
   /** 保存结果提示(成功 / 失败)。 */
   onToast?: (kind: 'ok' | 'err', text: string) => void
@@ -85,37 +97,74 @@ export function ShortcutField({
   onLocked?: () => void
   /** 是否在标签右侧显示 VIP 角标。 */
   vip?: boolean
+  /** 允许留空:编辑态提供「清空」按钮,空值不拦截冲突校验。 */
+  allowEmpty?: boolean
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(value)
   // 录制中的实时预览(按下修饰键时逐步显示,如 "Ctrl+Shift+…")
   const [preview, setPreview] = useState<string[]>([])
   const previewRef = useRef<string[]>([])
+  const editingRef = useRef(false)
+  // 冲突校验仅在点 ✓ 保存时执行，录入过程中不标红、不打断输入。
+  const [conflict, setConflict] = useState<string | null>(null)
+
+  const beginEdit = useCallback(() => {
+    if (editingRef.current) return
+    editingRef.current = true
+    editingFields += 1
+    syncShortcutPause()
+  }, [])
+
+  const endEdit = useCallback(() => {
+    if (!editingRef.current) return
+    editingRef.current = false
+    editingFields = Math.max(0, editingFields - 1)
+    syncShortcutPause()
+  }, [])
+
+  // 组件卸载时若仍处于编辑态，必须释放总闸，避免全局快捷键永久失效。
+  useEffect(() => () => endEdit(), [endEdit])
 
   const startEdit = useCallback(() => {
+    beginEdit()
     setDraft(value)
+    setConflict(null)
     setEditing(true)
-  }, [value])
+  }, [beginEdit, value])
 
   const cancelEdit = useCallback(() => {
     setEditing(false)
     setPreview([])
+    setConflict(null)
     previewRef.current = []
   }, [])
 
-  // 草稿的实时冲突校验(编辑中即时标红,点 ✓ 时再拦截一次)。
-  const conflict = editing && conflictFor ? conflictFor(draft) : null
+  const stopEdit = useCallback(() => {
+    cancelEdit()
+    endEdit()
+  }, [cancelEdit, endEdit])
 
-  const commit = useCallback(async () => {
-    if (conflict) {
-      onToast?.('err', conflict)
+  const commitValue = useCallback(async (next: string) => {
+    const trimmed = next.trim()
+    const err = conflictFor && !(allowEmpty && !trimmed) ? conflictFor(trimmed) : null
+    if (err) {
+      setConflict(err)
+      onToast?.('err', err)
       return
     }
-    const next = draft.trim()
-    const changed = next !== value
+    setConflict(null)
+    const changed = trimmed !== value
     cancelEdit()
-    if (changed) await onCommit(next)
-  }, [conflict, draft, value, cancelEdit, onCommit, onToast])
+    try {
+      // 保持总闸开启直到新键注册完成，避免提交瞬间触发热键。
+      if (changed) await onCommit(trimmed)
+    } finally {
+      endEdit()
+    }
+  }, [allowEmpty, conflictFor, value, cancelEdit, endEdit, onCommit, onToast])
+
+  const commit = useCallback(() => { void commitValue(draft) }, [commitValue, draft])
 
   // 编辑态:窗口级捕获按键录制组合键(Esc = 取消编辑)。
   useEffect(() => {
@@ -124,7 +173,7 @@ export function ShortcutField({
       e.preventDefault()
       e.stopPropagation()
       if (e.key === 'Escape') {
-        cancelEdit()
+        stopEdit()
         return
       }
       const mods: string[] = []
@@ -145,12 +194,13 @@ export function ShortcutField({
       else if (key === 'ArrowRight') key = 'Right'
       else if (key.length === 1) key = key.toUpperCase()
       setDraft([...mods, key].join('+'))
+      setConflict(null)
       previewRef.current = []
       setPreview([])
     }
     window.addEventListener('keydown', onKeyDown, { capture: true })
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
-  }, [editing, cancelEdit])
+  }, [editing, stopEdit])
 
   if (!editing) {
     return (
@@ -163,7 +213,7 @@ export function ShortcutField({
           type="text"
           className="shot-shortcut-text is-stored"
           value={locked ? '' : displayShortcut(value)}
-          placeholder={locked ? t('shortcut.vipOnly') : undefined}
+          placeholder={locked ? t('shortcut.vipOnly') : allowEmpty && !value ? '未设置' : undefined}
           readOnly
           title={locked ? t('shortcut.vipLocked') : t('shortcut.dblClickEdit')}
           onDoubleClick={locked ? () => onLocked?.() : startEdit}
@@ -187,15 +237,25 @@ export function ShortcutField({
             readOnly
             placeholder={t('shortcut.pressKeys')}
           />
+          {allowEmpty && (
+            <button
+              type="button"
+              className="shot-edit-btn"
+              title="清空快捷键（不设置）"
+              onClick={() => void commitValue('')}
+            >
+              <Eraser size={14} />
+            </button>
+          )}
           <button
             type="button"
             className="shot-edit-btn is-save"
             title={t('common.save')}
-            onClick={() => void commit()}
+            onClick={commit}
           >
             <Check size={14} />
           </button>
-          <button type="button" className="shot-edit-btn" title={t('common.cancel')} onClick={cancelEdit}>
+          <button type="button" className="shot-edit-btn" title={t('common.cancel')} onClick={stopEdit}>
             <X size={14} />
           </button>
         </span>

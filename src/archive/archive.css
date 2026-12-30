@@ -150,6 +150,7 @@
 .arch-item:only-child::before { display: none; }
 
 .arch-item:hover {
+  z-index: 1;
   background: var(--surface-muted);
 }
 
@@ -480,6 +481,67 @@
   border-color: #e5484d;
 }
 
+/* 恢复按钮悬停提示浮窗：明确指出恢复到晾衣绳 / 桌面 / 两者。
+   右对齐避免窄栏横向溢出；默认朝下，靠近滚动容器底部时由前端按实测空间
+   写入 data-tip-placement="top" 向上翻转，避免首条或末尾条目被裁切。 */
+.arch-act-restore {
+  position: relative;
+}
+.arch-act-tip {
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  z-index: 30;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--sidebar-solid-bg);
+  color: var(--ink);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-3px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.arch-act-tip::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  right: 16px;
+  width: 8px;
+  height: 8px;
+  background: var(--sidebar-solid-bg);
+  border-left: 1px solid var(--line);
+  border-top: 1px solid var(--line);
+  transform: rotate(45deg);
+}
+.arch-act-restore:hover .arch-act-tip,
+.arch-act-restore:focus-visible .arch-act-tip {
+  opacity: 1;
+  transform: translateY(0);
+}
+.arch-act-restore[data-tip-placement='top'] .arch-act-tip {
+  top: auto;
+  bottom: calc(100% + 7px);
+  transform: translateY(3px);
+}
+.arch-act-restore[data-tip-placement='top']:hover .arch-act-tip,
+.arch-act-restore[data-tip-placement='top']:focus-visible .arch-act-tip {
+  transform: translateY(0);
+}
+.arch-act-restore[data-tip-placement='top'] .arch-act-tip::before {
+  top: auto;
+  bottom: -5px;
+  border-left: none;
+  border-top: none;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
 /* ——— 空态 / 底部提示 ——— */
 .arch-empty {
   flex: 1;
@@ -496,8 +558,9 @@
 .arch-foot {
   padding-top: 8px;
   font-size: 10.5px;
+  font-weight: 600;
   color: var(--muted);
-  opacity: 0.7;
+  opacity: 0.9;
   text-align: center;
 }
 

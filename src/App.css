@@ -181,6 +181,7 @@
 }
 /* 层本身不吃点击,把手与面板照常交互(SVG 保持 pointer-events:none)。 */
 .workspace.is-native .dock-layer .edge-handle,
+.workspace.is-native .dock-layer .edge-handle-file-desk,
 .workspace.is-native .dock-layer .todo-sidebar {
   pointer-events: auto;
 }
@@ -959,6 +960,14 @@ kbd {
   gap: 9px;
 }
 
+/* 设置页开关字段下的补充说明 */
+.settings-toggle-hint {
+  margin: -5px 0 1px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
 .settings-appearance {
   gap: 8px;
 }
@@ -1626,11 +1635,14 @@ kbd {
 /* 月历弹层:fixed 定位(按可视区收拢/翻转,不会被窗口右缘截断) */
 .sheet-dpop {
   position: fixed;
-  z-index: 70;
+  /* 高于会议纪要嵌套待办弹窗(.sheet-backdrop.is-elevated = 80)，且不被父级 stacking context 截断 */
+  z-index: 999;
   width: 248px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 10px;
-  background: var(--sidebar-solid-bg);
-  border: 1px solid var(--sidebar-border);
+  background: var(--sidebar-solid-bg, #fafaf9);
+  border: 1px solid var(--sidebar-border, rgba(24, 26, 32, 0.08));
   border-radius: 12px;
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.16);
   user-select: none;
@@ -1697,7 +1709,7 @@ kbd {
 }
 .sheet-dpop-day.is-selected {
   background: var(--accent);
-  color: var(--sidebar-solid-bg);
+  color: var(--sidebar-solid-bg, #fafaf9);
   font-weight: 700;
 }
 
@@ -3401,6 +3413,20 @@ kbd {
 .workspace.theme-dark .page-panel-header button:hover {
   background: var(--surface-hover);
   border-color: rgba(255, 255, 255, 0.105);
+}
+
+/* 二级页面返回按钮：把原 hover 态（浅灰底 + 清晰边框 + 深色箭头）固化为默认，
+ * 解决原有透明底浅灰箭头在浅色标题栏上不显眼；移入切换为 var(--accent) 反色。 */
+.page-panel-header button.page-back-btn {
+  color: var(--ink);
+  background: var(--surface-hover);
+  border-color: var(--line);
+}
+.page-panel-header button.page-back-btn:hover,
+.workspace.theme-dark .page-panel-header button.page-back-btn:hover {
+  color: var(--sidebar-solid-bg);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .page-panel-scroll {
@@ -7389,3 +7415,73 @@ body.is-row-dragging * {
 }
 
 
+
+/* ===== 桌面文件整理：双把手组（共享 handleY，仅当 showFileDeskHandle 开启） =====
+   --handle-half 已由 App.tsx 设为组半高，--native-handle-y 即组中心；
+   主把手下移 21px，文件整理把手置于组顶部（34px），两者间距 8px。
+   关闭总开关时 --fd-offset=0 且新把手不渲染，命中区与 SVG 严格回退原状。 */
+.edge-handle-file-desk {
+  position: fixed;
+  z-index: 20;
+  /* 与原生组几何一致：组中心 - 组半高 + 上把手半高 = center - (handleHeight/2 + 21) + 17 */
+  top: calc(var(--handle-y) - var(--handle-height) / 2 - 21px);
+  right: 12px;
+  width: var(--tab-width);
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(207, 214, 222, 0.78);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fff, #fbfdff), #fff;
+  color: var(--accent, #4f6ef7);
+  box-shadow: -7px 14px 24px rgba(15, 23, 42, 0.1), inset 1px 1px 0 rgba(255, 255, 255, 0.92);
+  transform: translateY(-50%);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  transition: right var(--motion-ms) cubic-bezier(0.2, 0.8, 0.2, 1), color 160ms ease;
+}
+.workspace:not(.is-native) .edge-handle {
+  top: calc(var(--handle-y) + var(--fd-offset));
+}
+/* 原生态：SVG 双突出已绘制把手形状，按钮只负责命中与图标，
+   必须去掉 translateY(-50%) 才能让 34px 按钮与 SVG 上突出严格对齐；
+   同时 pointer-events 由 .dock-layer 的 none 显式恢复为 auto。 */
+.workspace.is-native .edge-handle-file-desk {
+  top: calc(var(--native-handle-y) - var(--handle-height) / 2 - 21px);
+  left: 0;
+  right: auto;
+  width: var(--tab-width);
+  height: 34px;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+  pointer-events: auto;
+}
+.workspace.is-native .edge-handle-file-desk:hover {
+  color: var(--accent, #4f6ef7);
+}
+.workspace.is-native .edge-handle-file-desk.is-open {
+  border-radius: 12px 0 0 12px;
+}
+.workspace.is-native .edge-handle,
+.workspace.is-native .edge-handle.is-open {
+  top: calc(var(--native-handle-y) + var(--fd-offset));
+}
+.workspace.theme-dark .edge-handle-file-desk,
+.workspace.theme-dark .edge-handle-file-desk:hover,
+.workspace.theme-dark .edge-handle-file-desk .handle-symbol {
+  color: #ffffff;
+}
+.workspace.dock-left .edge-handle-file-desk {
+  right: auto;
+  left: 12px;
+}
+.workspace.dock-left.is-native .edge-handle-file-desk {
+  left: auto;
+  right: 0;
+  border-radius: 0 12px 12px 0;
+  box-shadow: none;
+}

@@ -60,10 +60,12 @@ import {
   CL_NOTE_COLOR_ACTION,
   CL_RECORDER_CMD,
   CL_RECORDER_STATE,
+  CL_RECORDER_MINUTES_TITLE,
   type ClNoteItemAction,
   type ClDropNoteWindow,
   type ClArchiveCard,
   type ClRecorderState,
+  type ClRecorderMinutesTitle,
   type ClToastPayload,
   type ClotheslineSettings,
   type ClotheslineCard,
@@ -428,7 +430,7 @@ function timerRatio(card: ClotheslineCard, now: number): number {
 }
 
 type TimerAction = 'pause' | 'resume' | 'reset' | 'plus5'
-type AudioAction = 'pause' | 'resume' | 'reset' | 'save'
+type AudioAction = 'pause' | 'resume' | 'start' | 'reset' | 'save'
 /** 录音卡静态声波条高度（px）。纯装饰、纯静态 —— 绳窗铁律禁 CSS animation。 */
 const AU_WAVE = [6, 14, 20, 10, 16, 8, 18, 12, 6, 14, 9, 15]
 /** 绳卡关联的录音引擎状态（主窗 5Hz 广播；null = 与本卡无关/未开始）。 */
@@ -445,6 +447,8 @@ type CardFaceProps = {
   onAudioAction: (card: ClotheslineCard, action: AudioAction) => void
   /** 卡上标题改名（写 card.title；保存时主窗按它重命名落盘文件）。 */
   onRenameAudio: (card: ClotheslineCard, title: string) => void
+  /** 打开会议纪要弹窗（由主窗打开录音页并直达对应纪要）。 */
+  onOpenMinutes: (card: ClotheslineCard) => void
   /** 问题8：点图片区打开大图预览浮层（仅截图 / 贴图 / 本地图片卡）。 */
   onPreview: (card: ClotheslineCard) => void
   /** ★2026-11-19 反馈5：长按图片拖出功能已整体移除（易与点击预览误触），点击直接开预览。
@@ -461,7 +465,7 @@ type CardFaceProps = {
  * 番茄圆环 + 控制 / 大图 caption+meta / 楷体便签 / 等宽剪贴板。
  * ⚠️ 这里只做呈现，所有写操作仍由主组件走 clUpdateCard / clRemoveCard，单一写锁不变。
  */
-function CardFace({ card, copy, thumb, timer, ratio, audio, onAudioAction, onRenameAudio, onTimerAction, onPreview, onPhotoCopy, onNoteAction, onToast }: CardFaceProps) {
+function CardFace({ card, copy, thumb, timer, ratio, audio, onAudioAction, onRenameAudio, onOpenMinutes, onTimerAction, onPreview, onPhotoCopy, onNoteAction, onToast }: CardFaceProps) {
   // ★清风相位已移到卡片外层 .cl-card-sway 的稳定 CSS 变量，内容层不再挂动画、
   //   也不再有任何 inline animationDelay（根因A：否则每次重渲染都会重启动画 → 抖动）。
   const pinMark = card.pinned ? t('clothesline.card.pinnedMark') : ''
@@ -968,10 +972,21 @@ function CardFace({ card, copy, thumb, timer, ratio, audio, onAudioAction, onRen
           <button
             type="button"
             disabled={locked}
-            title={status === 'paused' ? t('recorder.ariaResume') : t('recorder.ariaPause')}
-            onClick={() => onAudioAction(card, status === 'paused' ? 'resume' : 'pause')}
+            title={
+              status === 'recording'
+                ? t('recorder.ariaPause')
+                : status === 'paused'
+                  ? t('recorder.ariaResume')
+                  : t('recorder.ariaStart')
+            }
+            onClick={() =>
+              onAudioAction(
+                card,
+                status === 'recording' ? 'pause' : status === 'paused' ? 'resume' : 'start',
+              )
+            }
           >
-            {status === 'paused' ? '▶' : '❚❚'}
+            {status === 'recording' ? '❚❚' : '▶'}
           </button>
           <button
             type="button"
@@ -980,6 +995,14 @@ function CardFace({ card, copy, thumb, timer, ratio, audio, onAudioAction, onRen
             onClick={() => onAudioAction(card, 'reset')}
           >
             ⟲
+          </button>
+          <button
+            type="button"
+            className="cl-au-minutes"
+            title={t('meeting.button')}
+            onClick={() => onOpenMinutes(card)}
+          >
+            {t('meeting.shortButton')}
           </button>
           <button
             type="button"
@@ -2307,6 +2330,10 @@ export function ClotheslineView() {
         if (!expandedRef.current) void toggleRef.current()
       })
       reg<unknown>('cl-auto-collapse', () => {
+        // 录音进行中打开会议纪要独立窗会抢走焦点、光标离开绳带 → 绝不能自动收起，
+        // 否则录音卡消失且按钮无法点击，用户误以为「录音被暂停后点不动」。
+        const liveAudio = audioStateRef.current
+        if (liveAudio && liveAudio.status !== 'idle') return
         // ★2026-11-20：＋菜单打开期间窗口已临时加高，光标在菜单下半段（原横带外）
         // 会被 OS 判为离开面板 → 绝不能自动收起把菜单连窗收掉。
         if (
@@ -2500,13 +2527,20 @@ export function ClotheslineView() {
     }
   }, [addCard, flash])
 
-  /** 录音卡控制：命令转发主窗执行（reset = 重新计时；save 携带卡上当前标题）。 */
+  /** 录音卡控制：命令转发主窗执行（reset = 重新计时；save 携带卡上当前标题）。
+   *  idle 状态点播放键时用 start 重新起录（带 cardId/title），避免引擎意外停摆后卡死。 */
   const audioAction = useCallback(
-    async (card: ClotheslineCard, action: 'pause' | 'resume' | 'reset' | 'save') => {
+    async (
+      card: ClotheslineCard,
+      action: 'pause' | 'resume' | 'start' | 'reset' | 'save',
+    ) => {
       try {
         if (action === 'pause') await emit(CL_RECORDER_CMD, { action: 'pause' })
         else if (action === 'resume') await emit(CL_RECORDER_CMD, { action: 'resume' })
-        else if (action === 'reset') await emit(CL_RECORDER_CMD, { action: 'reset', title: card.title })
+        else if (action === 'start')
+          await emit(CL_RECORDER_CMD, { action: 'start', cardId: card.id, title: card.title })
+        else if (action === 'reset')
+          await emit(CL_RECORDER_CMD, { action: 'reset', title: card.title })
         else await emit(CL_RECORDER_CMD, { action: 'save', title: card.title })
       } catch (e) {
         flash(e instanceof Error ? e.message : String(e))
@@ -2515,7 +2549,7 @@ export function ClotheslineView() {
     [flash],
   )
 
-  /** 卡上改名：写 card.title；保存时主窗按它重命名落盘文件（保持文件名=标题）。 */
+  /** 卡上改名：写 card.title 并同步主窗会议标题；保存时主窗按它重命名落盘文件。 */
   const renameAudioCard = useCallback(
     async (card: ClotheslineCard, title: string) => {
       const trimmed = title.trim()
@@ -2523,12 +2557,39 @@ export function ClotheslineView() {
       try {
         const next = await clUpdateCard(card.id, { title: trimmed })
         setCards((prev) => prev.map((c) => (c.id === next.id ? next : c)))
+        void emit(CL_RECORDER_CMD, { action: 'rename', title: trimmed }).catch(() => undefined)
       } catch (e) {
         flash(e instanceof Error ? e.message : String(e))
       }
     },
     [flash, setCards],
   )
+
+  /** 绳卡「会议纪要」→ 直接唤起桌面独立纪要窗，带卡标题与卡 id 精确绑定本次录音。 */
+  const openAudioMinutes = useCallback((card: ClotheslineCard) => {
+    void invoke('meeting_minutes_open', { target: card.title || '', cardId: card.id }).catch(
+      () => undefined,
+    )
+  }, [])
+
+  /** 主窗纪要弹窗改了会议标题 → 同步绳卡标题，保持音频标题与会议标题一致。 */
+  useEffect(() => {
+    let un: (() => void) | undefined
+    void listen<ClRecorderMinutesTitle>(CL_RECORDER_MINUTES_TITLE, (e) => {
+      const title = e.payload?.title?.trim()
+      if (!title) return
+      const card = cardsRef.current.find((c) => c.kind === 'audio')
+      if (!card || card.title === title) return
+      void clUpdateCard(card.id, { title })
+        .then((next) => setCards((prev) => prev.map((c) => (c.id === next.id ? next : c))))
+        .catch(() => undefined)
+    })
+      .then((fn) => {
+        un = fn
+      })
+      .catch(() => undefined)
+    return () => un?.()
+  }, [setCards])
 
   /** ⑥ 绳上便利签条目操作：一律发事件让主窗 store 代写（绳窗只读快照）。 */
   const onNoteItemAction = useCallback((p: ClNoteItemAction) => {
@@ -4772,6 +4833,7 @@ export function ClotheslineView() {
                     }
                     onAudioAction={(c, a) => void audioAction(c, a)}
                     onRenameAudio={(c, title) => void renameAudioCard(c, title)}
+                    onOpenMinutes={(c) => openAudioMinutes(c)}
                     onTimerAction={(action) => void timerAction(card, action)}
                     onPreview={openPreview}
                     onPhotoCopy={(c) => void copyCardImage(c)}
@@ -5590,6 +5652,7 @@ export function ClotheslineView() {
                 audio={null}
                 onAudioAction={() => undefined}
                 onRenameAudio={() => undefined}
+                onOpenMinutes={() => undefined}
                 onTimerAction={() => undefined}
                 onPreview={() => undefined}
                 onPhotoCopy={() => undefined}

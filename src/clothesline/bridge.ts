@@ -7,6 +7,8 @@
  * - 图片/数据落 `~/.ticktask/clothesline/`，由 Rust 原子写；前端只经命令读写，不碰主窗 shot-last。
  */
 import { invoke } from '@tauri-apps/api/core'
+import type { DraftNode, DueRange } from '../AddTaskSheet'
+import type { Recurrence, Task } from '../types'
 
 /** 跨窗口事件名统一在此定义，主窗 / 绳窗 / 截图窗共用同一字符串。 */
 export const CL_CARDS_CHANGED = 'clothesline-cards-changed'
@@ -80,6 +82,7 @@ export type ClRecorderCmd =
   | { action: 'reset'; title: string }
   | { action: 'save'; title: string }
   | { action: 'abort' }
+  | { action: 'rename'; title: string }
 
 /** 主窗 → 绳窗：录音引擎状态广播（录音中约 5Hz 由 200ms 计时 tick 驱动）。
  *  cardId = 发起本次录音的绳卡 id；null = 录音页等其它入口发起，绳窗忽略。
@@ -92,6 +95,135 @@ export type ClRecorderState = {
   cardId: string | null
   error: string | null
   done: 'saved' | 'failed' | null
+}
+
+/** 绳窗 → 主窗：从录音卡直达会议纪要弹窗（主窗打开录音页并定位到对应纪要）。 */
+export const CL_OPEN_RECORDING_MINUTES = 'clothesline-open-recording-minutes'
+export type ClOpenRecordingMinutes = { cardId: string }
+
+/** 主窗 → 绳窗：会议纪要修改标题后同步绳卡标题，保持音频标题与会议标题一致。 */
+export const CL_RECORDER_MINUTES_TITLE = 'clothesline-recorder-minutes-title'
+export type ClRecorderMinutesTitle = { title: string }
+
+/** 会议纪要独立桌面窗 ↔ 主窗：待办与录音元数据事件桥（主窗是 SQLite 唯一写入方）。 */
+export const CL_MINUTES_TASKS_REQUEST = 'minutes-tasks-request'
+export const CL_MINUTES_TASKS_SYNC = 'minutes-tasks-sync'
+export const CL_MINUTES_TASK_ACTION = 'minutes-task-action'
+export const CL_MINUTES_RECORDINGS_CHANGED = 'minutes-recordings-changed'
+/** 独立窗 → 主窗：录音中草稿写入（草稿单例在主窗，独立窗只经事件代理）。 */
+export const CL_MINUTES_LIVE_DRAFT = 'minutes-live-draft'
+/** 独立窗 → 主窗：唤起时主动拉取最新实时录音状态，避免只读镜像滞后导致空白弹窗。 */
+export const CL_MINUTES_STATE_REQUEST = 'minutes-state-request'
+export type ClMinutesTaskAction =
+  | { reqId: string; action: 'toggle'; taskId: string }
+  | {
+      reqId: string
+      action: 'add'
+      mainTitle: string
+      subs: DraftNode[]
+      recurrence: Recurrence | null
+      dueRange: DueRange | null
+    }
+  | {
+      reqId: string
+      action: 'update'
+      taskId: string
+      mainTitle: string
+      subs: DraftNode[]
+      recurrence: Recurrence | null
+      dueRange: DueRange | null
+    }
+  | { reqId: string; action: 'locked'; feature: string }
+export type ClMinutesTasksSync = {
+  tasks: Task[]
+  reqId?: string
+  addedId?: string
+}
+
+/** 独立纪要窗 ↔ 主窗可靠传输层（localStorage 各窗口共享同一 WebView2 数据目录）。
+ *  事件桥(Tauri emit)作为快速通道；localStorage 队列/镜像/结果作为兜底，
+ *  彻底消除「首次勾选/首次添加待办丢事件、子任务丢失、勾选被旧态覆盖」等竞态。
+ *  主窗仍是 SQLite 唯一写入方：独立窗只投递 action，由主窗执行并回写镜像。 */
+const TASK_MIRROR_KEY = 'ticktask.minutes.tasks.v1'
+const TASK_ACTION_QUEUE_KEY = 'ticktask.minutes.actions.v1'
+const TASK_ACTION_RESULT_KEY = 'ticktask.minutes.actionResult.v1'
+
+export type ClMinutesTaskResult = {
+  reqId: string
+  tasks: Task[]
+  addedId?: string | null
+}
+
+/** 主窗写：把当前权威 tasks 镜像给独立窗（含未落库完成的即时态）。 */
+export function writeTasksMirror(tasks: Task[]): void {
+  try {
+    localStorage.setItem(TASK_MIRROR_KEY, JSON.stringify(tasks))
+  } catch {
+    /* 存储异常忽略 */
+  }
+}
+
+/** 独立窗读：权威 tasks 镜像，null = 主窗尚未写入。 */
+export function readTasksMirror(): Task[] | null {
+  try {
+    const raw = localStorage.getItem(TASK_MIRROR_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw)
+    return Array.isArray(v) ? (v as Task[]) : null
+  } catch {
+    return null
+  }
+}
+
+/** 独立窗写：待办 action 入队；主窗事件与队列双通道消费，按 reqId 去重。 */
+export function enqueueTaskAction(action: ClMinutesTaskAction): void {
+  try {
+    const raw = localStorage.getItem(TASK_ACTION_QUEUE_KEY)
+    const arr: ClMinutesTaskAction[] = raw ? (JSON.parse(raw) as ClMinutesTaskAction[]) : []
+    const next = (Array.isArray(arr) ? arr : []).concat(action).slice(-40)
+    localStorage.setItem(TASK_ACTION_QUEUE_KEY, JSON.stringify(next))
+  } catch {
+    /* 存储异常忽略，事件通道仍可送达 */
+  }
+}
+
+/** 主窗读并清空队列，再逐条交给 handler。 */
+export function drainTaskActions(handler: (action: ClMinutesTaskAction) => void): void {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(TASK_ACTION_QUEUE_KEY)
+    localStorage.removeItem(TASK_ACTION_QUEUE_KEY)
+  } catch {
+    return
+  }
+  if (!raw) return
+  try {
+    const arr = JSON.parse(raw)
+    if (Array.isArray(arr)) for (const a of arr as ClMinutesTaskAction[]) handler(a)
+  } catch {
+    /* 忽略损坏队列 */
+  }
+}
+
+/** 主窗写 action 回执（含 reqId / addedId / tasks）；独立窗轮询兜底。 */
+export function writeTaskActionResult(result: ClMinutesTaskResult): void {
+  try {
+    localStorage.setItem(TASK_ACTION_RESULT_KEY, JSON.stringify(result))
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 独立窗读匹配 reqId 的回执。 */
+export function readTaskActionResult(reqId: string): ClMinutesTaskResult | null {
+  try {
+    const raw = localStorage.getItem(TASK_ACTION_RESULT_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw) as ClMinutesTaskResult | null
+    return v && v.reqId === reqId && Array.isArray(v.tasks) ? v : null
+  } catch {
+    return null
+  }
 }
 
 /** 与 src-tauri/src/clothesline.rs::ClotheslineSettings 字段一一对应。 */

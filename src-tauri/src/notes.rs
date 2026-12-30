@@ -21,11 +21,10 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 /// 便利签窗口 label 前缀。前端 main.tsx 用 `/^note-/` 前缀路由到便利签 UI。
 const LABEL_PREFIX: &str = "note-";
@@ -262,25 +261,39 @@ pub fn register_note_shortcut(
     state: tauri::State<'_, NoteShortcutState>,
     shortcut: String,
 ) -> Result<(), String> {
-    let gs = app.global_shortcut();
+    let sc = shortcut.trim().to_string();
+    // 静态禁用规则先于注销旧键执行，避免拒绝时把旧键一起弄丢。
+    if let Some(reason) = crate::shortcut_guard::disallowed_global_shortcut(&sc) {
+        return Err(format!("便利签快捷键 “{sc}” 不可用：{reason}"));
+    }
+    let registry = app.state::<crate::shortcut_registry::GlobalShortcutRegistry>();
 
     let prev = state.managed.lock().unwrap().clone();
     if !prev.trim().is_empty() {
-        let _ = gs.unregister(prev.as_str());
+        registry.unbind(&app, prev.as_str());
     }
 
-    let sc = shortcut.trim().to_string();
     if sc.is_empty() {
         *state.managed.lock().unwrap() = String::new();
         return Ok(());
     }
 
-    gs.on_shortcut(sc.as_str(), move |app, _sc, event| {
-        if event.state() == ShortcutState::Pressed {
-            let _ = app.emit_to("main", "note-create-trigger", ());
+    let bind = |sc: &str| {
+        registry.bind(
+            &app,
+            sc,
+            Arc::new(move |app| {
+                let _ = app.emit_to("main", "note-create-trigger", ());
+            }),
+        )
+    };
+    if let Err(e) = bind(&sc) {
+        if !prev.trim().is_empty() {
+            let _ = bind(&prev);
+            crate::append_app_log(&format!("[notes] 快捷键注册失败，已回滚旧键: {prev}"));
         }
-    })
-    .map_err(|e| format!("便利签快捷键 “{sc}” 注册失败: {e}"))?;
+        return Err(e);
+    }
 
     crate::append_app_log(&format!("[notes] 快捷键已注册: {sc}"));
     *state.managed.lock().unwrap() = sc;
@@ -303,25 +316,38 @@ pub fn register_archive_shortcut(
     state: tauri::State<'_, ArchiveShortcutState>,
     shortcut: String,
 ) -> Result<(), String> {
-    let gs = app.global_shortcut();
+    let sc = shortcut.trim().to_string();
+    if let Some(reason) = crate::shortcut_guard::disallowed_global_shortcut(&sc) {
+        return Err(format!("归档快捷键 “{sc}” 不可用：{reason}"));
+    }
+    let registry = app.state::<crate::shortcut_registry::GlobalShortcutRegistry>();
 
     let prev = state.managed.lock().unwrap().clone();
     if !prev.trim().is_empty() {
-        let _ = gs.unregister(prev.as_str());
+        registry.unbind(&app, prev.as_str());
     }
 
-    let sc = shortcut.trim().to_string();
     if sc.is_empty() {
         *state.managed.lock().unwrap() = String::new();
         return Ok(());
     }
 
-    gs.on_shortcut(sc.as_str(), move |app, _sc, event| {
-        if event.state() == ShortcutState::Pressed {
-            let _ = app.emit_to("main", "archive-open-trigger", ());
+    let bind = |sc: &str| {
+        registry.bind(
+            &app,
+            sc,
+            Arc::new(move |app| {
+                let _ = app.emit_to("main", "archive-open-trigger", ());
+            }),
+        )
+    };
+    if let Err(e) = bind(&sc) {
+        if !prev.trim().is_empty() {
+            let _ = bind(&prev);
+            crate::append_app_log(&format!("[notes] 归档快捷键注册失败，已回滚旧键: {prev}"));
         }
-    })
-    .map_err(|e| format!("归档快捷键 “{sc}” 注册失败: {e}"))?;
+        return Err(e);
+    }
 
     crate::append_app_log(&format!("[notes] 归档快捷键已注册: {sc}"));
     *state.managed.lock().unwrap() = sc;

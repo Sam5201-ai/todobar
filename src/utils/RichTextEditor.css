@@ -1,0 +1,105 @@
+/* 会议纪要富文本编辑器（工具行 + contentEditable + 可拉伸高度） */
+.rte-wrap {
+  display: grid;
+  gap: 6px;
+}
+
+.rte-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--border, #e4e5e9);
+  border-radius: 8px 8px 0 0;
+  background: var(--surface-subtle, #f7f8fa);
+}
+
+.rte-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text, #2b2d33);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.rte-btn svg {
+  display: block;
+  flex: none;
+}
+
+.rte-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.rte-btn.is-active {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.rte-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border, #dcdfe6);
+}
+
+.rte-color {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.rte-editor {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 92px;
+  max-height: 420px;
+  padding: 8px 10px;
+  overflow-y: auto;
+  resize: vertical;
+  border: 1px solid var(--border, #e4e5e9);
+  border-top: none;
+  border-radius: 0 0 8px 8px;
+  background: var(--surface, #fff);
+  color: var(--text, #2b2d33);
+  font-size: 12px;
+  line-height: 1.6;
+  outline: none;
+  word-break: break-word;
+}
+
+.rte-editor:focus {
+  border-color: var(--accent, #4b8bff);
+}
+
+.rte-editor[data-empty='true']::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted, #9aa0aa);
+  pointer-events: none;
+}
+
+.rte-editor ul,
+.rte-editor ol {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+
+.rte-editor h1,
+.rte-editor h2,
+.rte-editor h3,
+.rte-editor h4 {
+  margin: 6px 0;
+  font-weight: 700;
+}

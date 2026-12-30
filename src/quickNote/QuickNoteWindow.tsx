@@ -8,21 +8,32 @@
  * - 必须打 data-runtime='tauri'（main.tsx 已打）；跳过 hydrateIdentity。
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
-import { LogicalSize, getCurrentWindow } from '@tauri-apps/api/window'
-import { PhysicalPosition, cursorPosition, monitorFromPoint } from '@tauri-apps/api/window'
+import {
+  availableMonitors,
+  getCurrentWindow,
+  PhysicalPosition,
+  PhysicalSize,
+  cursorPosition,
+  monitorFromPoint,
+} from '@tauri-apps/api/window'
 import { emit, listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 import { isFullAccess, loadAccount } from '../account'
 import { clAddArchivedCard, clAddCard, clMakeCard, clUpdateCard, CL_ARCHIVE_LANDED } from '../clothesline/bridge'
 import { hideQuickNoteWindow } from './shortcuts'
 import { addCategory, loadCategories, loadLastCategory, removeCategory, saveLastCategory } from './categories'
-import { RICH_PREFIX, hasRichMarkup, isRichText, sanitizeRichHtml } from '../utils/richtext'
+import { RichTextEditor } from '../utils/RichTextEditor'
 import { I18nProvider, t } from '../i18n'
 import './quick-note.css'
 
 const FLY_MS = 460
 const WIN_W = 460
 const WIN_H = 360
+const MAX_W = 960
+const MAX_H = 900
+/** 随手记窗尺寸与位置记忆（逻辑像素，口径同会议纪要独立窗 / 便利签）。 */
+const BOUNDS_KEY = 'ticktask.quickNote.bounds.v1'
+const IS_MAC = /Macintosh|Mac OS X/i.test(navigator.userAgent || '')
 /** 归档飞出终点：速记窗是独立小窗，只能在窗内飞向工具窗所在侧（左/右）的边缘。 */
 function readDockSide(): 'left' | 'right' {
   try {
@@ -37,32 +48,143 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v))
 }
 
-/** 桌面居中到光标所在显示器（物理坐标口径，照 ClipboardView）。 */
-async function reposition(win: ReturnType<typeof getCurrentWindow>): Promise<void> {
-  // macOS：前端 cursorPosition 与 tao PhysicalPosition 口径不一致（项目红线），
-  // 建档时 Rust 已居中；后续唤起仅 show，不再用前端坐标重定位。
-  if (/Macintosh|Mac OS X/i.test(navigator.userAgent || '')) return
+type WindowBounds = { w: number; h: number; x: number; y: number; scaleFactor: number }
+/** 最近一次窗口逻辑宽度，供归档飞出动画计算终点（宽窗时也能飞出自身边缘）。 */
+let lastWinW = WIN_W
+
+function readBounds(): WindowBounds | null {
   try {
-    const pos = await cursorPosition()
-    const mon = await monitorFromPoint(pos.x, pos.y)
-    const sf = mon?.scaleFactor ?? (await win.scaleFactor())
-    const w = WIN_W * sf
-    const h = WIN_H * sf
-    const left = mon ? mon.position.x : pos.x - w / 2
-    const top = mon ? mon.position.y : pos.y - h / 2
-    const width = mon ? mon.size.width : w
-    const height = mon ? mon.size.height : h
-    const x = clamp(left + (width - w) / 2, left, left + width - w)
-    const y = clamp(top + (height - h) / 2, top, top + height - h)
-    await win.setPosition(new PhysicalPosition(Math.round(x), Math.round(y)))
+    const raw = localStorage.getItem(BOUNDS_KEY)
+    if (!raw) return null
+    const b = JSON.parse(raw) as Partial<WindowBounds>
+    if (
+      typeof b.w !== 'number' || !Number.isFinite(b.w) ||
+      typeof b.h !== 'number' || !Number.isFinite(b.h) ||
+      typeof b.x !== 'number' || !Number.isFinite(b.x) ||
+      typeof b.y !== 'number' || !Number.isFinite(b.y)
+    ) return null
+    const sf = typeof b.scaleFactor === 'number' && b.scaleFactor > 0 ? b.scaleFactor : 1
+    return {
+      w: clamp(b.w, WIN_W, MAX_W),
+      h: clamp(b.h, WIN_H, MAX_H),
+      x: b.x,
+      y: b.y,
+      scaleFactor: sf,
+    }
   } catch {
-    /* 取显示器失败保留默认位置 */
+    return null
   }
+}
+
+function writeBounds(b: WindowBounds): void {
+  try {
+    localStorage.setItem(BOUNDS_KEY, JSON.stringify(b))
+  } catch {
+    /* 忽略存储不可用 */
+  }
+}
+
+/** 读取当前窗口真实尺寸/位置，按当前 DPI 换算回逻辑像素落盘。 */
+async function saveCurrentBounds(): Promise<void> {
+  try {
+    const win = getCurrentWindow()
+    const [size, pos, sf] = await Promise.all([
+      win.innerSize(),
+      win.outerPosition(),
+      win.scaleFactor(),
+    ])
+    if (!sf || sf <= 0) return
+    lastWinW = size.width / sf
+    writeBounds({
+      w: lastWinW,
+      h: size.height / sf,
+      x: pos.x / sf,
+      y: pos.y / sf,
+      scaleFactor: sf,
+    })
+  } catch {
+    /* 非 Tauri 环境忽略 */
+  }
+}
+
+/** 按记忆的尺寸与位置恢复；无记忆或越界（换屏/改分辨率）时居中到光标所在显示器。
+ *  先 setSize 再 setPosition，避免按旧尺寸算出的位置把窗口推出屏幕。 */
+async function applyBounds(win: ReturnType<typeof getCurrentWindow>): Promise<void> {
+  const saved = readBounds()
+  const curSf = (await win.scaleFactor().catch(() => 1)) || 1
+  let wPhys = WIN_W * curSf
+  let hPhys = WIN_H * curSf
+  let px = 0
+  let py = 0
+  let useSaved = false
+
+  if (saved) {
+    wPhys = Math.round(saved.w * saved.scaleFactor)
+    hPhys = Math.round(saved.h * saved.scaleFactor)
+    px = saved.x * saved.scaleFactor
+    py = saved.y * saved.scaleFactor
+    // 全物理坐标比对，避免混合 DPI 下把副屏上的窗口误判为越界。
+    try {
+      const monitors = await availableMonitors()
+      useSaved = monitors.some((m) => {
+        const wa = m.workArea ?? { position: m.position, size: m.size }
+        return (
+          px >= wa.position.x - wPhys &&
+          px <= wa.position.x + wa.size.width &&
+          py >= wa.position.y - hPhys &&
+          py <= wa.position.y + wa.size.height
+        )
+      })
+    } catch {
+      useSaved = false
+    }
+  }
+
+  if (IS_MAC && !saved) {
+    // macOS 前端 cursorPosition 与 tao PhysicalPosition 口径不一致，Rust 建档时已居中。
+    lastWinW = WIN_W
+    await saveCurrentBounds()
+    await win.setSize(new PhysicalSize(Math.round(wPhys), Math.round(hPhys)))
+    return
+  }
+
+  if (!useSaved) {
+    try {
+      const pos = await cursorPosition()
+      const mon = await monitorFromPoint(pos.x, pos.y)
+      const sf = mon?.scaleFactor ?? curSf
+      wPhys = Math.round(WIN_W * sf)
+      hPhys = Math.round(WIN_H * sf)
+      const left = mon ? mon.position.x : pos.x - wPhys / 2
+      const top = mon ? mon.position.y : pos.y - hPhys / 2
+      const width = mon ? mon.size.width : wPhys
+      const height = mon ? mon.size.height : hPhys
+      px = clamp(left + (width - wPhys) / 2, left, left + width - wPhys)
+      py = clamp(top + (height - hPhys) / 2, top, top + height - hPhys)
+      lastWinW = WIN_W
+      writeBounds({ w: WIN_W, h: WIN_H, x: px / sf, y: py / sf, scaleFactor: sf })
+    } catch {
+      return
+    }
+  } else {
+    lastWinW = saved!.w
+  }
+  await win.setSize(new PhysicalSize(wPhys, hPhys))
+  await win.setPosition(new PhysicalPosition(Math.round(px), Math.round(py)))
+}
+
+/** 隐藏前同步落盘尺寸/位置，避免用户拉伸/拖动后立刻关闭导致防抖未触发而丢失。 */
+const hideWindow = () => {
+  void saveCurrentBounds().finally(() => {
+    void hideQuickNoteWindow()
+  })
 }
 
 function QuickNoteApp() {
   const [title, setTitle] = useState('')
   const [text, setText] = useState('')
+  /** 富文本编辑器重挂载键：reset / applyEdit 时强制重建，保证内外状态一致。 */
+  const [editorKey, setEditorKey] = useState(0)
   const [cats, setCats] = useState<string[]>(loadCategories)
   const [category, setCategory] = useState('')
   const [newCat, setNewCat] = useState('')
@@ -118,7 +240,7 @@ function QuickNoteApp() {
     setFlyX(WIN_W)
     setTitle('')
     setText('')
-    if (editorRef.current) editorRef.current.innerHTML = ''
+    setEditorKey((k) => k + 1)
     setErr('')
     // ★2026-11-24 每次唤起退出编辑模式（编辑入口由 applyEdit 单独进入）
     setEditMode(false)
@@ -140,9 +262,8 @@ function QuickNoteApp() {
 
   const fullAccess = isFullAccess(loadAccount())
 
-  // 首次挂载：定位居中 → show → 聚焦（Rust 建窗 visible:false）。
-  // 之后每次唤起：清空内容 + 重新居中（双屏/换主屏后坐标可能失效）。
-  const positionedRef = useRef(false)
+  // 首次挂载：恢复记忆的尺寸与位置（无记忆则居中）→ show → 聚焦（Rust 建窗 visible:false）。
+  // 之后每次唤起：清空内容 + 恢复记忆的尺寸与位置 + 重放入场动画。
   useEffect(() => {
     disposedRef.current = false
     const win = getCurrentWindow()
@@ -154,32 +275,13 @@ function QuickNoteApp() {
         //   杜绝「没操作却自己弹出随手记窗」。复用路径由 Rust 直接 show + emit，不走这里。
         const shouldShow = await invoke<boolean>('quick_note_take_show_intent').catch(() => false)
         if (!shouldShow) return
-        // ★2026-11-25 问题3：首开截断根因——这里固定 setSize(460, 360)，而卡片加了
-        // 工具行/分类行后实际高 ≈420px，窗口比卡片矮 → 底部像被截断；拉伸正文触发
-        // ResizeObserver 后才恢复。改为按卡片当前实际高度设窗（下限仍 360）。
-        // ⚠️ 必须用 offsetHeight：getBoundingClientRect 含 transform，入场缩放期间
-        // 会测到缩小后的高度（这正是此前多次修复失败的原因之一）。
-        const cardH = Math.max(WIN_H, cardRef.current?.offsetHeight ?? WIN_H)
-        await win.setSize(new LogicalSize(WIN_W, cardH))
-        await reposition(win)
+        await applyBounds(win)
         await win.setAlwaysOnTop(true)
         // ★先加入场类再 show：第一帧就是 scale(0.6)，不再闪一帧全尺寸。
         if (!disposedRef.current) playEnter()
         await win.show()
         await win.setFocus()
-        positionedRef.current = true
         titleRef.current?.focus()
-        // ★2026-11-25 高度兜底：首帧布局（字体、分类 chips 换行、错误行）可能在
-        // 首次测量之后才稳定；分几个时间点重测并跟随窗口。offsetHeight 不受入场
-        // 缩放影响，Rust quick_note_resize 内部仍钳制 [360, 600]。
-        for (const delay of [80, 250, 600]) {
-          window.setTimeout(() => {
-            if (disposedRef.current) return
-            const el = cardRef.current
-            if (!el) return
-            void invoke('quick_note_resize', { height: Math.max(WIN_H, el.offsetHeight) }).catch(() => undefined)
-          }, delay)
-        }
       } catch {
         /* 非 Tauri 环境忽略 */
       }
@@ -189,16 +291,9 @@ function QuickNoteApp() {
     let un: (() => void) | undefined
     void listen('quick-note-reposition', () => {
       if (disposedRef.current) return
-      void reposition(win)
       reset()
-      // ★2026-11-25 复用路径同样兜底高度（reset 后分类数可能变化）+ 重放入场动画
-      //（Rust 已改为 emit 先于 show，动画类在可见前就位）。
-      window.setTimeout(() => {
-        if (disposedRef.current) return
-        const el = cardRef.current
-        if (el) void invoke('quick_note_resize', { height: Math.max(WIN_H, el.offsetHeight) }).catch(() => undefined)
-        playEnter()
-      }, 60)
+      playEnter()
+      void applyBounds(win)
     }).then((u) => {
       if (disposedRef.current) u()
       else un = u
@@ -215,42 +310,40 @@ function QuickNoteApp() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        void hideQuickNoteWindow()
+        hideWindow()
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
-  // ★2026-11-24 正文拉伸 → 窗口高度跟随：ResizeObserver 监听卡片实际高度，
-  // rAF 节流后 setSize（LogicalSize 与 CSS 像素 1:1）。上限 600 = 卡片基础高
-  // (≈230) + 文本框上限 340 + 余量（chips 换行会更高）——拉伸的真正上限由 CSS
-  // max-height:340 保证，这里只保证窗口装得下，不会无限拉高；飞出动画期间不改窗。
-  // 权限来源：notes.json 的 "windows": ["*"] 通配（含 core:window:allow-set-size）。
-  const flyingRef = useRef(false)
-  flyingRef.current = flying
-  const winResizeRafRef = useRef(0)
+  // 用户拉伸/拖动窗口 → 300ms 防抖记忆尺寸与位置（口径同会议纪要独立窗）。
   useEffect(() => {
-    const root = cardRef.current
-    if (!root) return
-    const ro = new ResizeObserver(() => {
-      cancelAnimationFrame(winResizeRafRef.current)
-      winResizeRafRef.current = requestAnimationFrame(() => {
-        if (flyingRef.current) return
-        // ★2026-11-25 必须用 offsetHeight（布局高度，不含 transform）：入场缩放
-        // 动画期间若触发测量，getBoundingClientRect 会拿到 scale 后的假高度，
-        // 窗口被设矮且之后布局不再变化、RO 不再触发 —— 截断就此凝固。
-        const h = root.offsetHeight
-        // Rust 命令直改窗口尺寸（比前端 window API 可靠：无权限/目标窗口匹配疑虑）
-        void invoke('quick_note_resize', { height: h }).catch(() => undefined)
-      })
-    })
-    ro.observe(root)
-    return () => {
-      ro.disconnect()
-      cancelAnimationFrame(winResizeRafRef.current)
+    let disposed = false
+    let unResize: (() => void) | undefined
+    let unMove: (() => void) | undefined
+    let timer: number | null = null
+    const scheduleSave = () => {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        if (!disposed) void saveCurrentBounds()
+      }, 300)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const win = getCurrentWindow()
+    void win.onResized(scheduleSave).then((u) => {
+      if (disposed) u()
+      else unResize = u
+    })
+    void win.onMoved(scheduleSave).then((u) => {
+      if (disposed) u()
+      else unMove = u
+    })
+    return () => {
+      disposed = true
+      if (timer !== null) window.clearTimeout(timer)
+      unResize?.()
+      unMove?.()
+    }
   }, [])
 
   const commitCategory = useCallback(() => {
@@ -268,40 +361,9 @@ function QuickNoteApp() {
     setAddingCat(false)
   }, [cats, newCat, t])
 
-  // ★2026-11-24 富文本编辑：execCommand（WebView2 支持）；styleWithCSS 让输出带
-  // 内联样式（span style=…），便于落库前按白名单净化。editorRef 的 innerHTML 是
-  // 正文真源，text 只是 innerText 镜像（供空值校验与依赖数组）。
-  const editorRef = useRef<HTMLDivElement>(null)
-  const syncText = useCallback(() => setText(editorRef.current?.innerText ?? ''), [])
-  const fmt = useCallback(
-    (cmd: string, value?: string) => {
-      // ★2026-11-26 修复「倾斜（及任意格式）没生效」：focus() 有把既有圈选折叠回
-      // 光标的可能，execCommand 落在塌掉的光标上 = 看不到任何变化。统一改为
-      // 保存选区 → focus → 恢复选区 → 执行命令（与晾衣绳弹窗/取色器修复同款）。
-      const ed = editorRef.current
-      const sel = window.getSelection()
-      let saved: Range | null = null
-      if (ed && sel && sel.rangeCount > 0 && ed.contains(sel.anchorNode)) saved = sel.getRangeAt(0).cloneRange()
-      ed?.focus()
-      if (saved && sel) {
-        sel.removeAllRanges()
-        sel.addRange(saved)
-      }
-      const ok = document.execCommand(cmd, false, value)
-      if (!ok) {
-        void invoke('app_log', {
-          message: `[quickNote] execCommand(${cmd}) 返回 false（选区/焦点异常）`,
-        }).catch(() => undefined)
-      }
-      syncText()
-    },
-    [syncText],
-  )
-  useEffect(() => {
-    document.execCommand('styleWithCSS', false, 'true')
-  }, [])
-
-  /** ★2026-11-24 编辑模式：填入待编辑卡（归档页整卡 JSON）并切到编辑态。 */
+  /** ★2026-11-24 编辑模式：填入待编辑卡（归档页整卡 JSON）并切到编辑态。
+   *  ★2026-11-25 富文本与会议纪要统一走 RichTextEditor：text 即完整值
+   *  （纯文本或 '@@RICH@@'+净化 HTML），重置编辑器 key 强制重建以载入新值。 */
   const applyEdit = useCallback(
     (card: { id: string; title?: string; text?: string; category?: string | null }) => {
       if (disposedRef.current) return
@@ -310,25 +372,16 @@ function QuickNoteApp() {
       setEditMode(true)
       editIdRef.current = card.id
       setTitle(card.title ?? '')
+      setText(card.text ?? '')
+      setEditorKey((k) => k + 1)
       setCats(loadCategories())
       setCategory(card.category ?? '')
       setAddingCat(false)
       setNewCat('')
       setErr('')
-      const editor = editorRef.current
-      if (editor) {
-        const raw = card.text ?? ''
-        if (isRichText(raw)) {
-          // 富文本卡：剥前缀 + 白名单净化后整段还原（与速记窗新建格式完全一致）
-          editor.innerHTML = sanitizeRichHtml(raw.slice(RICH_PREFIX.length))
-        } else {
-          editor.textContent = raw
-        }
-      }
-      syncText()
       window.setTimeout(() => titleRef.current?.focus(), 60)
     },
-    [stopEnter, syncText],
+    [stopEnter],
   )
 
   // ★2026-11-24 编辑模式数据通道：挂载时取走 pending（新建窗口路径）；之后每次收到
@@ -358,17 +411,14 @@ function QuickNoteApp() {
   /** 落库：创建一张 kind=text 随手记卡，可归档。 */
   const persist = useCallback(
     async (archive: boolean) => {
-      const editor = editorRef.current
-      const plain = (editor?.innerText ?? text).trim()
+      const plain = text.trim()
       if (!plain) {
         setErr(t('quickNote.errEmpty'))
         return
       }
       setErr('')
-      // ★2026-11-24 富文本：有真实格式标记时存 '@@RICH@@' + 净化 HTML；
-      // 纯换行（div/br）不算格式，走纯文本存储，与旧数据完全兼容。
-      const rawHtml = editor?.innerHTML ?? ''
-      const richBody = hasRichMarkup(rawHtml) ? RICH_PREFIX + sanitizeRichHtml(rawHtml) : plain
+      // RichTextEditor 的 onChange 已产出 '@@RICH@@'+净化 HTML 或纯文本，直接落库。
+      const richBody = text
       // ★2026-11-24 编辑模式：增量更新原卡（不新增、不占绳位配额，归档状态保持原状）
       const editId = editIdRef.current
       if (editId) {
@@ -408,19 +458,20 @@ function QuickNoteApp() {
     // ★2026-11-24 编辑模式：直接保存修改（不播飞出动画、不新增归档条目）
     if (editMode) {
       void persist(true)
-        .then(() => void hideQuickNoteWindow())
+        .then(() => hideWindow())
         .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
       return
     }
     // 独立小窗无法跨窗飞入主窗，只能飞向工具窗所在侧的窗口边缘（红线内的物理极限）。
-    setFlyX(readDockSide() === 'right' ? WIN_W : -WIN_W)
+    const flyDist = Math.max(WIN_W, lastWinW) + 60
+    setFlyX(readDockSide() === 'right' ? flyDist : -flyDist)
     setFlying(true)
     window.setTimeout(() => {
       void persist(true)
         .then(async () => {
           // 飞入落地 → 主窗顶栏归档角标 +1 脉冲（对齐预览的「到达反馈」）。
           await emit(CL_ARCHIVE_LANDED, { source: 'quick-note' }).catch(() => undefined)
-          await hideQuickNoteWindow()
+          hideWindow()
         })
         .catch((e) => {
           setFlying(false)
@@ -439,7 +490,7 @@ function QuickNoteApp() {
     }
     setFlying(true)
     void persist(false)
-      .then(() => void hideQuickNoteWindow())
+      .then(() => hideWindow())
       .catch((e) => {
         setFlying(false)
         setErr(e instanceof Error ? e.message : String(e))
@@ -461,7 +512,7 @@ function QuickNoteApp() {
         <span className="qn-title" data-tauri-drag-region>
           {editMode ? t('quickNote.editTitle') : t('quickNote.title')}
         </span>
-        <button type="button" className="qn-close" aria-label={t('quickNote.closeAria')} onClick={() => void hideQuickNoteWindow()}>
+        <button type="button" className="qn-close" aria-label={t('quickNote.closeAria')} onClick={hideWindow}>
           ×
         </button>
       </div>
@@ -480,46 +531,15 @@ function QuickNoteApp() {
           }
         }}
       />
-      {/* ★2026-11-24 富文本工具行：加粗/倾斜/下划线/删除线/字体颜色（execCommand；
-          onMouseDown preventDefault 保住编辑器选区，命令才能作用在已选中文字上） */}
-      <div className="qn-toolbar">
-        <button type="button" className="qn-fmt" aria-label={t('quickNote.bold')} onMouseDown={(e) => e.preventDefault()} onClick={() => fmt('bold')}>
-          <b>B</b>
-        </button>
-        <button type="button" className="qn-fmt" aria-label={t('quickNote.italic')} onMouseDown={(e) => e.preventDefault()} onClick={() => fmt('italic')}>
-          <i>I</i>
-        </button>
-        <button type="button" className="qn-fmt" aria-label={t('quickNote.underline')} onMouseDown={(e) => e.preventDefault()} onClick={() => fmt('underline')}>
-          <u>U</u>
-        </button>
-        <button type="button" className="qn-fmt" aria-label={t('quickNote.strike')} onMouseDown={(e) => e.preventDefault()} onClick={() => fmt('strikeThrough')}>
-          <s>S</s>
-        </button>
-        <input
-          type="color"
-          className="qn-color"
-          aria-label={t('quickNote.color')}
-          defaultValue="#2c2c2a"
-          onChange={(e) => fmt('foreColor', e.target.value)}
-        />
-      </div>
-      <div
-        ref={editorRef}
-        className="qn-textarea"
-        contentEditable
-        suppressContentEditableWarning
-        role="textbox"
-        aria-multiline
-        data-placeholder={t('quickNote.bodyPlaceholder')}
-        onInput={syncText}
-        onKeyDown={(e) => {
-          // ★2026-11-24 Enter 快捷保存归档（Shift+Enter 换行；IME 组合中不触发）
-          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-            e.preventDefault()
-            if (e.shiftKey) document.execCommand('insertLineBreak')
-            else saveArchive()
-          }
-        }}
+      {/* ★2026-11-25 与会议纪要统一富文本编辑器：加粗/倾斜/下划线/删除线/颜色/
+          项目符号/编号/标题/字号/清除格式；Enter 换行并续列表，Ctrl+Enter 保存。 */}
+      <RichTextEditor
+        key={editorKey}
+        value={text}
+        onChange={setText}
+        placeholder={t('quickNote.bodyPlaceholder')}
+        ariaLabel={t('quickNote.bodyPlaceholder')}
+        onSubmitShortcut={saveArchive}
       />
       <div className="qn-cats">
         <span className="qn-cats-label">{t('quickNote.category')}</span>
@@ -599,6 +619,7 @@ function QuickNoteApp() {
           </>
         )}
       </div>
+      <span className="qn-resize-grip" aria-hidden="true" />
     </div>
   )
 }

@@ -7,6 +7,7 @@ import {
 } from './topbarTools'
 import type { DockSide, MonitorPref } from './dock'
 import { t, type LocaleKey } from './i18n'
+import { unsafeShortcutReason } from './shortcutGuard'
 
 // 保持 v19:新增字段(topbarTools / dockSide / targetMonitor)一律由
 // sanitizeSettings 自动补齐,无需升 key。
@@ -119,6 +120,12 @@ export type SidebarSettings = {
   dockSide: DockSide
   /** 主窗显示在哪块屏幕:主屏(默认)/ 副屏 / 具体显示器 key。会被持久化。 */
   targetMonitor: MonitorPref
+  /** 显示「桌面文件整理」把手;默认关,同时控制桌面文件接管监控是否启动。 */
+  showFileDeskHandle: boolean
+  /** 打开桌面文件整理页面的全局快捷键。 */
+  fileDeskOpenShortcut: string
+  /** 收纳当前桌面（手动模式）的全局快捷键。 */
+  fileDeskSweepShortcut: string
 }
 
 export const defaultSidebarSettings: SidebarSettings = {
@@ -146,7 +153,17 @@ export const defaultSidebarSettings: SidebarSettings = {
   hoverAutoExpand: true,
   dockSide: 'right',
   targetMonitor: 'primary',
+  showFileDeskHandle: false,
+  // 桌面文件整理两项快捷键默认为空（用户可按需自行录制，留空表示不注册全局快捷键）。
+  fileDeskOpenShortcut: '',
+  fileDeskSweepShortcut: '',
 }
+
+/** 旧版本默认快捷键：存量配置中如仍是这两个未改过的默认值，升级后自动清空。 */
+const LEGACY_FILE_DESK_SHORTCUTS = {
+  fileDeskOpenShortcut: 'CommandOrControl+Alt+F',
+  fileDeskSweepShortcut: 'CommandOrControl+Alt+S',
+} as const
 
 /**
  * 旧版本把 'auto'(跟随窗口所在屏)当默认值,但该选项已下线。
@@ -160,6 +177,13 @@ export function normalizeMonitorPref(value: unknown): MonitorPref {
 
 const clamp = (value: number, min: number, max: number) =>
   Math.min(Math.max(value, min), max)
+
+/** 桌面文件整理快捷键清洗：旧默认值、系统/常用软件高冲突键一律清空，避免启动后劫持复制等操作。 */
+function sanitizeFileDeskShortcut(raw: string, legacyDefault: string): string {
+  const v = raw.trim()
+  if (!v || v === legacyDefault || unsafeShortcutReason(v)) return ''
+  return v
+}
 
 function sanitizeSettings(value: Partial<SidebarSettings>): SidebarSettings {
   return {
@@ -208,32 +232,43 @@ function sanitizeSettings(value: Partial<SidebarSettings>): SidebarSettings {
     background: BG_KEYS.includes(value.background ?? '')
       ? (value.background as string)
       : defaultSidebarSettings.background,
+    // 五项全局快捷键允许为空（'' = 不注册），且对存量用户值不做任何默认清空/迁移。
     toggleWindowShortcut:
-      typeof value.toggleWindowShortcut === 'string' &&
-      value.toggleWindowShortcut.trim().length > 0
-        ? value.toggleWindowShortcut
+      typeof value.toggleWindowShortcut === 'string'
+        ? value.toggleWindowShortcut.trim()
         : defaultSidebarSettings.toggleWindowShortcut,
     noteShortcut:
-      typeof value.noteShortcut === 'string' && value.noteShortcut.trim().length > 0
-        ? value.noteShortcut
+      typeof value.noteShortcut === 'string'
+        ? value.noteShortcut.trim()
         : defaultSidebarSettings.noteShortcut,
     clipboardShortcut:
-      typeof value.clipboardShortcut === 'string' && value.clipboardShortcut.trim().length > 0
-        ? value.clipboardShortcut
+      typeof value.clipboardShortcut === 'string'
+        ? value.clipboardShortcut.trim()
         : defaultSidebarSettings.clipboardShortcut,
     archiveShortcut:
-      typeof value.archiveShortcut === 'string' && value.archiveShortcut.trim().length > 0
-        ? value.archiveShortcut
+      typeof value.archiveShortcut === 'string'
+        ? value.archiveShortcut.trim()
         : defaultSidebarSettings.archiveShortcut,
     quickNoteShortcut:
-      typeof value.quickNoteShortcut === 'string' && value.quickNoteShortcut.trim().length > 0
-        ? value.quickNoteShortcut
+      typeof value.quickNoteShortcut === 'string'
+        ? value.quickNoteShortcut.trim()
         : defaultSidebarSettings.quickNoteShortcut,
     topbarTools: sanitizeTopbarTools(value.topbarTools ?? defaultSidebarSettings.topbarTools),
     hoverAutoExpand:
       value.hoverAutoExpand ?? defaultSidebarSettings.hoverAutoExpand,
     dockSide: value.dockSide === 'left' ? 'left' : 'right',
     targetMonitor: normalizeMonitorPref(value.targetMonitor),
+    showFileDeskHandle:
+      value.showFileDeskHandle ?? defaultSidebarSettings.showFileDeskHandle,
+    // 允许为空：仅在字段缺失/非字符串时回退默认 ''；旧默认快捷键与已存的高冲突键（如 Ctrl+C）一次性清空。
+    fileDeskOpenShortcut:
+      typeof value.fileDeskOpenShortcut === 'string'
+        ? sanitizeFileDeskShortcut(value.fileDeskOpenShortcut, LEGACY_FILE_DESK_SHORTCUTS.fileDeskOpenShortcut)
+        : defaultSidebarSettings.fileDeskOpenShortcut,
+    fileDeskSweepShortcut:
+      typeof value.fileDeskSweepShortcut === 'string'
+        ? sanitizeFileDeskShortcut(value.fileDeskSweepShortcut, LEGACY_FILE_DESK_SHORTCUTS.fileDeskSweepShortcut)
+        : defaultSidebarSettings.fileDeskSweepShortcut,
   }
 }
 

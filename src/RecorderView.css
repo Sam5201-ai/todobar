@@ -137,7 +137,9 @@
 
 .rec-controls {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
   margin-top: 10px;
 }
 
@@ -175,6 +177,17 @@
 
 .rec-btn.is-cancel:hover {
   color: var(--ink);
+}
+
+.rec-btn.is-minutes {
+  padding: 6px 12px;
+  background: var(--subtle, #f2f4f8);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+.rec-btn.is-minutes:hover {
+  color: var(--accent);
 }
 
 /* ===== 启动失败引导 ===== */
@@ -425,22 +438,27 @@
   outline: none;
 }
 
-/* 备注:完整显示(上限 20 字),单行放不下自然换行,不截断省略 */
-.rec-note-view {
-  text-align: left;
-  font-size: 11.5px;
-  color: var(--muted);
-  background: transparent;
-  border: none;
-  padding: 0;
-  cursor: text;
-  white-space: normal;
-  word-break: break-all;
-  line-height: 1.5;
+/* 会议纪要入口:不在列表内联展示正文,统一以按钮打开详情弹窗 */
+.rec-minutes-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  margin-top: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--line, #dfe2e8);
+  border-radius: 999px;
+  background: var(--card, #fff);
+  color: var(--accent-strong, #3d7cf5);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
 }
 
-.rec-note-view:hover {
-  color: var(--ink);
+.rec-minutes-btn:hover {
+  border-color: var(--accent, #4b8bff);
+  background: var(--soft, #f2f6ff);
 }
 
 .rec-note-input {

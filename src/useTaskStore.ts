@@ -347,7 +347,7 @@ export function useTaskStore() {
           SqliteStore.setDataDir(pcfg.data_dir ?? null)
           // ⑤ 账号分库指针:已登录账号优先,其次沿用上次活跃账号(退出登录后数据仍显示)。
           //    localStorage 被清时指针丢失 → 回落游客库;重新登录后自动接回账号库,数据不丢。
-          setActiveProfile(resolveBootProfile(loadAccount()?.email ?? null))
+          setActiveProfile(await resolveBootProfile(loadAccount()))
         } catch (e) {
           console.warn('[bootstrap] 持久化配置恢复失败,回退默认:', e)
         }
@@ -1012,10 +1012,10 @@ export function useTaskStore() {
    *  真实数据,自动并入并返回并入条数(换号登录不会并入,实现账号数据隔离)。
    *  必须在 onSyncChange(开启同步)之前 await 完成,保证云端补齐落在正确的库。 */
   const switchAccountProfile = useCallback(
-    async (email: string): Promise<number> => {
+    async (profileId: string): Promise<number> => {
       const repo = repoRef.current
-      if (!repo || getActiveProfile() === email) return 0
-      setActiveProfile(email)
+      if (!repo || getActiveProfile() === profileId) return 0
+      setActiveProfile(profileId)
       if (repo instanceof SqliteStore) {
         await repo.repoint()
         await repo.init()

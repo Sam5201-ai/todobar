@@ -189,4 +189,14 @@ for (const [rel, key, group] of list) {
 }
 
 console.log(`\n[upload-site] 成功 ${ok} / 失败 ${fail} / 共 ${list.length}`)
+// 旧站静态发布成功后,自动把 version.json 的版本号同步到新域 tacco.online 独立静态站
+if (!fail && !verifyOnly) {
+  console.log('[upload-site] 自动同步新域 tacco.online 版本号...')
+  const s = spawnSync(process.execPath, [join(here, 'sync-intl-version.mjs')], {
+    stdio: 'inherit', cwd: workerRoot, shell: process.platform === 'win32',
+  })
+  if (s.status !== 0) {
+    console.warn('[upload-site] 新域版本同步未完成,请重跑: node scripts/sync-intl-version.mjs')
+  }
+}
 process.exit(fail ? 1 : 0)

@@ -1,6 +1,6 @@
 [package]
 name = "todobar"
-version = "0.4.90"
+version = "0.4.91"
 description = "Right-edge todo sidebar for macOS and Windows"
 authors = ["Leonxlnx"]
 license = "Apache-2.0"
@@ -30,6 +30,8 @@ base64 = "0.22"
 # 剪贴板读写:Windows 走 Win32 原生路径(CF_UNICODETEXT),macOS 走 arboard(NSPasteboard)。
 # macOS 侧所有 NSPasteboard 访问必须派发主线程,见 clipboard.rs 的 read/set_clipboard_text。
 arboard = "3"
+# 图片缩略图:原 Windows 专用,桌面文件整理在 macOS 开放缩略图后提升为通用依赖。
+image = "0.25"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"
@@ -43,6 +45,7 @@ tauri-plugin-opener = "2"
 
 # 截图/贴图功能(仅 Windows 实现;其他平台提供占位命令)
 [target.'cfg(windows)'.dependencies]
+windows-core = "0.61"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -50,6 +53,8 @@ windows = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_Storage_FileSystem",
     "Win32_Security",
     "Win32_System_Threading",
     "Win32_System_Diagnostics_ToolHelp",
@@ -57,6 +62,10 @@ windows = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_System_SystemInformation",
     # OCR(Windows.Media.Ocr):WinRT 命名空间,依赖的 Foundation 系 feature 随引随启
     "Foundation",
     "Foundation_Collections",
@@ -67,8 +76,6 @@ windows = { version = "0.61", features = [
 ] }
 # 自启动注册表自愈:删除 productName 改名前(Todobar)遗留的 Run 条目
 winreg = "0.55"
-# arboard 已移至通用依赖(macOS 剪贴板历史需要)
-image = "0.25"
 # OCR(PP-OCRv4 本地神经网络模型,POC 验证精度显著优于系统引擎):
 # onnxruntime 推理;load-dynamic = 运行时加载随包分发的 onnxruntime.dll
 # (src-tauri/onnxruntime/,CPU EP,不解码 DirectML 避免多带 34MB GPU 库)
@@ -81,8 +88,16 @@ libloading = "0.9"
 # API 签名需在 mac 构建机首次编译时校准(方案 §10-R3)
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSData", "NSArray", "NSString"] }
+objc2-foundation = { version = "0.3", features = [
+    "NSData", "NSArray", "NSString", "NSDate", "NSURL", "NSFileManager",
+    "NSError", "NSGeometry", "NSObjCRuntime", "objc2-core-foundation",
+] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication", "NSView", "NSWindow", "NSEvent", "NSDragging",
+    "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSPasteboardItem",
+] }
 objc2-vision = "0.3"
+libc = "0.2"
 
 # ---------------------------------------------------------------------------
 # dev profile:依赖(尤其 image / png 编解码)编译为 opt-level 3。

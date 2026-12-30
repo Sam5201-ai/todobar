@@ -77,6 +77,8 @@ export interface RecorderSnapshot {
   status: RecorderStatus
   /** 已录毫秒(暂停时冻结)。 */
   elapsedMs: number
+  /** 本次录音开始时间(ISO),供会议时间展示;空闲态为 null。 */
+  startedAtIso: string | null
   error: string | null
   errorKind: MicErrorKind | null
   /** 最近一次完成保存的结果(视图据此弹 toast,消费后不会自动清除)。 */
@@ -88,6 +90,7 @@ export interface RecorderSnapshot {
 let snapshot: RecorderSnapshot = {
   status: 'idle',
   elapsedMs: 0,
+  startedAtIso: null,
   error: null,
   errorKind: null,
   lastResult: null,
@@ -173,6 +176,78 @@ let lastFlushWallAt = 0
 let flushFailures = 0
 let tickTimer: number | null = null
 
+/** 录音进行中的会议纪要草稿(与引擎同生命周期,页面切换/侧栏收起不丢)。 */
+export interface MeetingMinutesDraft {
+  /** 会议标题,与音频文件标题恒等。 */
+  title: string
+  attendees: string
+  /** 会议内容,富文本 '@@RICH@@' + 净化 HTML 或纯文本。 */
+  content: string
+  /** 会议问题,富文本格式同上。 */
+  issues: string
+  /** 旧版 20 字备注,保留兼容。 */
+  note: string
+  /** 关联的会议待办 id 列表。 */
+  taskIds: string[]
+  /** 录音中用户是否已显式点过「保存」纪要草稿。 */
+  saved?: boolean
+}
+
+let currentMinutes: MeetingMinutesDraft | null = null
+
+export function getLiveMinutes(): MeetingMinutesDraft | null {
+  return currentMinutes ? { ...currentMinutes, taskIds: [...currentMinutes.taskIds] } : null
+}
+
+/** 更新进行中的会议纪要草稿(仅录音中生效)。 */
+export function setLiveMinutes(patch: Partial<MeetingMinutesDraft>): void {
+  if (!currentMinutes) return
+  currentMinutes = { ...currentMinutes, ...patch }
+}
+
+/** 主窗 → 会议纪要独立窗：录音实时状态与草稿的只读镜像。
+ *  录音引擎单例只活在主窗 WebView，独立窗无法直接读 currentMinutes；
+ *  共享 WebView2 数据目录同源，故以 localStorage 作单向只读桥（主窗唯一写方）。
+ *  cardId 用于把晾衣绳录音卡与当前录音精确绑定，杜绝串看历史纪要。 */
+export interface LiveRecorderBridge {
+  status: RecorderStatus
+  startedAtIso: string | null
+  title: string | null
+  cardId: string | null
+  minutes: MeetingMinutesDraft | null
+}
+
+const LIVE_BRIDGE_KEY = 'ticktask.recorder.live.v1'
+let lastBridgeRaw = ''
+
+export function writeLiveBridge(b: LiveRecorderBridge): void {
+  try {
+    const raw = JSON.stringify(b)
+    if (raw === lastBridgeRaw) return
+    lastBridgeRaw = raw
+    localStorage.setItem(LIVE_BRIDGE_KEY, raw)
+  } catch {
+    /* 存储异常忽略，不影响录音主流程 */
+  }
+}
+
+export function readLiveBridge(): LiveRecorderBridge | null {
+  try {
+    const raw = localStorage.getItem(LIVE_BRIDGE_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw) as LiveRecorderBridge
+    return v && typeof v.status === 'string' ? v : null
+  } catch {
+    return null
+  }
+}
+
+export function patchLiveBridge(patch: Partial<LiveRecorderBridge>): void {
+  const cur = readLiveBridge()
+  if (!cur) return
+  writeLiveBridge({ ...cur, ...patch })
+}
+
 function currentElapsedMs(): number {
   if (isPaused) return accumulatedMs
   return accumulatedMs + (resumeAt ? Date.now() - resumeAt : 0)
@@ -196,6 +271,7 @@ function teardownAudio(): void {
     stream = null
   }
   if (ctx) {
+    ctx.onstatechange = null
     void ctx.close().catch(() => {})
     ctx = null
   }
@@ -381,6 +457,17 @@ export async function startRecording(opts?: { title?: string }): Promise<void> {
 
   try {
     ctx = new AudioContext()
+    // 独立窗口抢焦点 / 系统音频会话切换可能让 AudioContext 进入 suspended，
+    // 此时录音引擎状态仍是 recording 但声卡回调停摆。自动恢复，避免「录着录着没声音」。
+    ctx.onstatechange = () => {
+      if (
+        ctx &&
+        ctx.state === 'suspended' &&
+        (snapshot.status === 'recording' || snapshot.status === 'paused')
+      ) {
+        void ctx.resume().catch(() => undefined)
+      }
+    }
     await ctx.resume()
     const source = ctx.createMediaStreamSource(stream)
     processor = ctx.createScriptProcessor(4096, 1, 1)
@@ -418,8 +505,16 @@ export async function startRecording(opts?: { title?: string }): Promise<void> {
   isPaused = false
   lastFlushWallAt = Date.now()
   flushFailures = 0
+  currentMinutes = {
+    title: baseTitle,
+    attendees: '',
+    content: '',
+    issues: '',
+    note: '',
+    taskIds: [],
+  }
   trackFeature('record-start')
-  patch({ status: 'recording', elapsedMs: 0 })
+  patch({ status: 'recording', elapsedMs: 0, startedAtIso: startedAt.toISOString() })
 
   stopTick()
   tickTimer = window.setInterval(() => {
@@ -458,10 +553,11 @@ export function resumeRecording(): void {
  * reason: manual=用户点完成;limit=到达时长上限;device=设备断开自动保存。
  * opts.title:晾衣绳「一键录音」卡上编辑后的标题 —— 与开始时的文件名不同时,
  * 先把已落盘的 mp3 重命名(recording_rename,冲突自动加序号),保证「文件名 = 标题」。
+ * opts.cardId:晾衣绳录音卡 id,用于纪要独立窗精确绑定这条录音。
  */
 export async function stopRecording(
   reason: RecordingResult['reason'] = 'manual',
-  opts?: { title?: string },
+  opts?: { title?: string; cardId?: string },
 ): Promise<RecordingResult | null> {
   if (snapshot.status !== 'recording' && snapshot.status !== 'paused') return null
   const id = recId!
@@ -481,6 +577,9 @@ export async function stopRecording(
   }
   const savedOk = await flush()
   teardownAudio()
+  const minutes = currentMinutes
+  const startedAtIso = snapshot.startedAtIso ?? new Date(endedAt.getTime() - durationMs).toISOString()
+  currentMinutes = null
   recId = null
   recDir = ''
   recFile = ''
@@ -492,7 +591,8 @@ export async function stopRecording(
   // 元数据持久化放在引擎侧:即使录音页未打开(收起侧栏时点完成),记录也不丢。
   // 标题取自实际文件名(begin/rename 重名加序号后标题同步,保证「文件名 = 标题」)。
   let finalFile = file
-  const wantTitle = opts?.title?.trim()
+  // 录音页纪要弹窗改过会议标题时,保存时按该标题落盘;绳窗 save 命令携带的卡标题优先。
+  const wantTitle = opts?.title?.trim() || minutes?.title?.trim()
   if (wantTitle && wantTitle !== file.replace(/\.mp3$/i, '')) {
     try {
       finalFile = await invoke<string>('recording_rename', {
@@ -506,11 +606,26 @@ export async function stopRecording(
     }
   }
   const title = wantTitle && finalFile === file ? wantTitle : finalFile.replace(/\.mp3$/i, '')
+  if (minutes) minutes.title = title
   const all = loadRecordings()
   all.push({
     id,
     title,
-    note: '',
+    // 会议标题与音频文件标题恒等;录音中在纪要弹窗改过标题时,已同步到 currentMinutes.title。
+    minutesTitle: title,
+    note: minutes?.note ?? '',
+    attendees: minutes?.attendees ?? '',
+    content: minutes?.content ?? '',
+    issues: minutes?.issues ?? '',
+    taskIds: minutes ? [...minutes.taskIds] : [],
+    cardId: opts?.cardId || undefined,
+    minutesSaved: hasMinutesContent({
+      attendees: minutes?.attendees ?? '',
+      content: minutes?.content ?? '',
+      issues: minutes?.issues ?? '',
+      taskIds: minutes?.taskIds ?? [],
+    }) || Boolean(minutes?.saved),
+    startedAtIso,
     durationMs,
     bytes,
     createdAtIso: endedAt.toISOString(),
@@ -519,7 +634,7 @@ export async function stopRecording(
   })
   saveRecordings(all)
   trackFeature('record-save')
-  patch({ status: 'idle', elapsedMs: 0, lastResult: result })
+  patch({ status: 'idle', elapsedMs: 0, startedAtIso: null, lastResult: result })
   return result
 }
 
@@ -530,6 +645,7 @@ export async function cancelRecording(): Promise<void> {
   const file = recFile
   stopTick()
   teardownAudio()
+  currentMinutes = null
   recId = null
   recDir = ''
   recFile = ''
@@ -544,7 +660,7 @@ export async function cancelRecording(): Promise<void> {
       /* 删不掉就留着,用户可手动清理 */
     }
   }
-  patch({ status: 'idle', elapsedMs: 0 })
+  patch({ status: 'idle', elapsedMs: 0, startedAtIso: null })
 }
 
 // ---------------------------------------------------------------------------
@@ -553,11 +669,29 @@ export async function cancelRecording(): Promise<void> {
 
 export interface RecordingMeta {
   id: string
+  /** 音频文件标题,与磁盘文件名(去 .mp3)恒等。 */
   title: string
+  /** 旧版 20 字备注,仅保留兼容;新内容写入 content。 */
   note: string
+  /** 会议标题,与 title 双向一致。 */
+  minutesTitle?: string
+  /** 会议开始时间(ISO);旧记录由 createdAtIso - durationMs 推导。 */
+  startedAtIso?: string
+  /** 参会人员(自由文本)。 */
+  attendees?: string
+  /** 会议内容(富文本 '@@RICH@@' + 净化 HTML 或纯文本)。 */
+  content?: string
+  /** 会议问题(富文本格式同上)。 */
+  issues?: string
+  /** 关联的会议待办 id 列表。 */
+  taskIds?: string[]
+  /** 晾衣绳一键录音卡 id(仅绳卡发起的录音),用于纪要精确绑定。 */
+  cardId?: string
+  /** 用户是否已保存过会议纪要(决定纪要入口进详情还是编辑)。 */
+  minutesSaved?: boolean
   durationMs: number
   bytes: number
-  /** ISO 时间戳(本地构造后再 toISOString,显示时本地时区取日期)。 */
+  /** ISO 时间戳(本地构造后再 toISOString,显示时本地时区取日期)= 结束/保存时间。 */
   createdAtIso: string
   /** 录音所在目录('' = 默认「文档\Tacco录音」);0.4.36 起支持自定义。 */
   dir: string
@@ -568,6 +702,26 @@ export interface RecordingMeta {
 const STORE_KEY = 'ticktask.recordings.v1'
 const DISK_KEY = 'recordings'
 
+/** 纪要是否存在实质内容(参会人员 / 内容 / 问题 / 待办)。 */
+export function hasMinutesContent(r: {
+  attendees?: string
+  content?: string
+  issues?: string
+  taskIds?: string[]
+}): boolean {
+  return Boolean(
+    r.attendees?.trim() ||
+      r.content?.trim() ||
+      r.issues?.trim() ||
+      (r.taskIds && r.taskIds.length > 0),
+  )
+}
+
+/** 该录音是否已有保存过的会议纪要(含旧记录按内容推断)。 */
+export function hasSavedMinutes(r: RecordingMeta): boolean {
+  return r.minutesSaved === true || hasMinutesContent(r)
+}
+
 function normalize(list: unknown): RecordingMeta[] {
   if (!Array.isArray(list)) return []
   const out: RecordingMeta[] = []
@@ -575,13 +729,31 @@ function normalize(list: unknown): RecordingMeta[] {
     if (!it || typeof it !== 'object') continue
     const r = it as Partial<RecordingMeta>
     if (typeof r.id !== 'string' || !r.id) continue
+    const title = typeof r.title === 'string' && r.title.trim() ? r.title : t('recorder.untitled')
+    const note = typeof r.note === 'string' ? r.note : ''
+    const durationMs =
+      Number.isFinite(r.durationMs) && Number(r.durationMs) > 0 ? Number(r.durationMs) : 0
+    const createdAtIso =
+      typeof r.createdAtIso === 'string' ? r.createdAtIso : new Date().toISOString()
     out.push({
       id: r.id,
-      title: typeof r.title === 'string' && r.title.trim() ? r.title : t('recorder.untitled'),
-      note: typeof r.note === 'string' ? r.note : '',
-      durationMs: Number.isFinite(r.durationMs) && Number(r.durationMs) > 0 ? Number(r.durationMs) : 0,
+      title,
+      note,
+      minutesTitle: typeof r.minutesTitle === 'string' && r.minutesTitle.trim() ? r.minutesTitle : title,
+      startedAtIso:
+        typeof r.startedAtIso === 'string'
+          ? r.startedAtIso
+          : new Date(new Date(createdAtIso).getTime() - durationMs).toISOString(),
+      attendees: typeof r.attendees === 'string' ? r.attendees : '',
+      // 旧 20 字备注自动迁移为会议内容,保留 note 字段以便旧备份回灌。
+      content: typeof r.content === 'string' ? r.content : note,
+      issues: typeof r.issues === 'string' ? r.issues : '',
+      taskIds: Array.isArray(r.taskIds) ? r.taskIds.filter((x): x is string => typeof x === 'string') : [],
+      cardId: typeof r.cardId === 'string' && r.cardId ? r.cardId : undefined,
+      minutesSaved: r.minutesSaved === true || hasMinutesContent(r),
+      durationMs,
       bytes: Number.isFinite(r.bytes) && Number(r.bytes) > 0 ? Number(r.bytes) : 0,
-      createdAtIso: typeof r.createdAtIso === 'string' ? r.createdAtIso : new Date().toISOString(),
+      createdAtIso,
       // 旧记录(0.4.35 以前)无 dir/file:回填默认目录 + <id>.mp3,老文件照常可播。
       dir: typeof r.dir === 'string' ? r.dir : '',
       file:
@@ -605,14 +777,17 @@ export function loadRecordings(): RecordingMeta[] {
   return []
 }
 
-/** 保存录音记录:localStorage 即时写,磁盘 prefs 异步镜像。 */
-export function saveRecordings(list: RecordingMeta[]): void {
+/** 保存录音记录:localStorage 即时写,磁盘 prefs 异步镜像。返回 false 表示本地配额不足。 */
+export function saveRecordings(list: RecordingMeta[]): boolean {
+  let ok = true
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(list))
   } catch {
-    /* localStorage 满等异常不阻断 */
+    // localStorage 满时不阻断磁盘 prefs 镜像,但调用方可提示用户。
+    ok = false
   }
   void saveDiskPref(DISK_KEY, list)
+  return ok
 }
 
 /** 磁盘 prefs 里的录音记录(WebView localStorage 丢失时的回灌来源)。 */

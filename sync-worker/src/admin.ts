@@ -477,6 +477,7 @@ export type EventInput = {
   sess?: string
   ip?: string
   meta?: string
+  domain?: string
 }
 
 /** 批量写入事件(由 ctx.waitUntil 异步执行,不阻塞响应)。 */
@@ -490,8 +491,8 @@ export async function insertEvents(
   for (const e of events) {
     await db
       .prepare(
-        `INSERT INTO analytics_events (source, event, page, visitor, uid, device, sess, ip, meta, ts)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO analytics_events (source, event, page, visitor, uid, device, sess, ip, meta, domain, ts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         source,
@@ -503,6 +504,7 @@ export async function insertEvents(
         String(e.sess ?? '').slice(0, 64),
         String(e.ip ?? '').slice(0, 64),
         String(e.meta ?? '').slice(0, 120),
+        String(e.domain ?? '').slice(0, 64),
         ts,
       )
       .run()
@@ -529,19 +531,20 @@ export async function linkIdentity(
     .run()
 }
 
-/** 记录下载站一次下载(由 server.js 中转透传 device/ip/ua)。 */
+/** 记录下载站一次下载(由 Worker /download 中转透传 device/ip/ua/domain)。 */
 export async function recordSiteDownload(
   db: D1Database,
   device: string,
   ip: string,
   ua: string,
   nowIso: string,
+  domain = '',
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO site_downloads (device, ip, ua, ts) VALUES (?, ?, ?, ?)`,
+      `INSERT INTO site_downloads (device, ip, ua, domain, ts) VALUES (?, ?, ?, ?, ?)`,
     )
-    .bind(String(device ?? '').slice(0, 64), String(ip ?? '').slice(0, 64), String(ua ?? '').slice(0, 200), nowIso)
+    .bind(String(device ?? '').slice(0, 64), String(ip ?? '').slice(0, 64), String(ua ?? '').slice(0, 200), String(domain ?? '').slice(0, 64), nowIso)
     .run()
 }
 
@@ -570,6 +573,15 @@ export type Overview = {
     installs: number // 安装数:窗口内上报过 install 的去重设备数(按指纹)
     registrations: number // 注册数:窗口内完成注册,且其绑定设备在注册前上报过安装的账号数
   }
+  // 分域名明细:域名为空表示域名维度上线前的历史数据,不归属任何官网
+  funnelDomains: {
+    domain: string
+    visitors: number
+    clicks: number
+    downloads: number
+    installs: number
+    registrations: number
+  }[]
   trends: {
     days: string[]
     newUsers: number[]
@@ -579,6 +591,8 @@ export type Overview = {
     activeUsers: number[]
     pageviews: number[] // 每日下载站独立设备(页面访问/进入)
     downloadClicks: number[] // 每日下载独立设备
+    domains: string[] // 固定顺序:旧站 / 新域 / 历史未标注
+    byDomain: Record<string, { pageviews: number[]; downloadClicks: number[] }>
   }
 }
 
@@ -677,6 +691,50 @@ export async function overviewStats(db: D1Database, days = 30): Promise<Overview
     .bind(sinceIso)
     .all<{ day: string; pv: number; dl: number }>()
 
+  // 分官网域名趋势(总量序列保持原口径不变,浮窗按域名展示明细)
+  const siteTrendByDomainRows = await db
+    .prepare(
+      `SELECT date(ts, '+8 hours') AS day,
+              domain AS dom,
+              COUNT(DISTINCT CASE WHEN event IN ('pageview', 'site_visit') AND device <> '' THEN device END) AS pv,
+              COUNT(DISTINCT CASE WHEN event = 'download_click' AND device <> '' THEN device END) AS dl
+       FROM analytics_events
+       WHERE source = 'site' AND ts >= ?
+       GROUP BY day, dom`,
+    )
+    .bind(sinceIso)
+    .all<{ day: string; dom: string; pv: number; dl: number }>()
+
+  // 分域名漏斗:访客(独立设备)/访问次数/下载设备
+  const funnelByDomainRows = await db
+    .prepare(
+      `SELECT domain AS dom,
+              COUNT(DISTINCT CASE WHEN device <> '' THEN device END) AS visitors,
+              SUM(CASE WHEN event = 'site_visit' THEN 1 ELSE 0 END) AS clicks,
+              COUNT(DISTINCT CASE WHEN event = 'download_click' AND device <> '' THEN device END) AS downloads
+       FROM analytics_events
+       WHERE source = 'site' AND ts >= ?
+       GROUP BY dom`,
+    )
+    .bind(sinceIso)
+    .all<{ dom: string; visitors: number; clicks: number; downloads: number }>()
+
+  // 分域名安装:按"下载 IP + 24h 窗口"归因到官网域名(可归因估算,NAT/VPN 有误差)
+  const installByDomainRows = await db
+    .prepare(
+      `SELECT d.domain AS dom,
+              COUNT(DISTINCT i.device) AS installs
+       FROM analytics_events i
+       JOIN site_downloads d
+         ON d.ip = i.ip
+        AND d.ts <= i.ts
+        AND d.ts >= strftime('%Y-%m-%dT%H:%M:%fZ', datetime(i.ts, '-24 hours'))
+       WHERE i.source = 'app' AND i.event = 'install' AND i.ts >= ? AND i.device <> ''
+       GROUP BY dom`,
+    )
+    .bind(sinceIso)
+    .all<{ dom: string; installs: number }>()
+
   // 漏斗(窗口内,全部按设备指纹/账号口径,不做 IP 归因)
   const [visitorRow, clicksRow, installRow] = await Promise.all([
     // 访客数:窗口内到过下载站的去重设备数(同设备进多少次=1)
@@ -722,6 +780,55 @@ export async function overviewStats(db: D1Database, days = 30): Promise<Overview
   for (const r of activeTrendRows.results ?? []) activeMap.set(r.d, Number(r.uv ?? 0))
   const siteMap = new Map<string, { pv: number; dl: number }>()
   for (const r of siteTrendRows.results ?? []) siteMap.set(r.day, { pv: Number(r.pv ?? 0), dl: Number(r.dl ?? 0) })
+
+  // 分域名趋势与漏斗明细(空域名 = 域名维度上线前的历史数据)
+  const DOMAIN_ORDER = ['sync.tuanzhang.site', 'tacco.online', '']
+  const siteDomainMap = new Map<string, Map<string, { pv: number; dl: number }>>()
+  for (const r of siteTrendByDomainRows.results ?? []) {
+    let m = siteDomainMap.get(r.day)
+    if (!m) {
+      m = new Map()
+      siteDomainMap.set(r.day, m)
+    }
+    m.set(r.dom || '', { pv: Number(r.pv ?? 0), dl: Number(r.dl ?? 0) })
+  }
+  const byDomain: Record<string, { pageviews: number[]; downloadClicks: number[] }> = {}
+  for (const dom of DOMAIN_ORDER) {
+    const pv: number[] = []
+    const dl: number[] = []
+    for (const d of list) {
+      const v = siteDomainMap.get(d)?.get(dom)
+      pv.push(v?.pv ?? 0)
+      dl.push(v?.dl ?? 0)
+    }
+    byDomain[dom] = { pageviews: pv, downloadClicks: dl }
+  }
+  const fdMap = new Map<string, { visitors: number; clicks: number; downloads: number; installs: number }>()
+  for (const r of funnelByDomainRows.results ?? []) {
+    const k = r.dom || ''
+    const cur = fdMap.get(k) || { visitors: 0, clicks: 0, downloads: 0, installs: 0 }
+    cur.visitors = Number(r.visitors ?? 0)
+    cur.clicks = Number(r.clicks ?? 0)
+    cur.downloads = Number(r.downloads ?? 0)
+    fdMap.set(k, cur)
+  }
+  for (const r of installByDomainRows.results ?? []) {
+    const k = r.dom || ''
+    const cur = fdMap.get(k) || { visitors: 0, clicks: 0, downloads: 0, installs: 0 }
+    cur.installs = Number(r.installs ?? 0)
+    fdMap.set(k, cur)
+  }
+  const funnelDomains = DOMAIN_ORDER.map((dom) => {
+    const v = fdMap.get(dom) || { visitors: 0, clicks: 0, downloads: 0, installs: 0 }
+    return {
+      domain: dom,
+      visitors: v.visitors,
+      clicks: v.clicks,
+      downloads: v.downloads,
+      installs: v.installs,
+      registrations: 0,
+    }
+  })
 
   // 注册趋势、累计基线、会员趋势与会员基线互不依赖,一次性并行发出减少 D1 往返。
   const [newUsersRows, beforeRow, memberTrendRows, memberBeforeRow] = await Promise.all([
@@ -805,6 +912,7 @@ export async function overviewStats(db: D1Database, days = 30): Promise<Overview
       installs: Number(installRow?.n ?? 0),
       registrations: Number(regRow?.n ?? 0),
     },
+    funnelDomains,
     trends: {
       days: list,
       newUsers,
@@ -814,6 +922,8 @@ export async function overviewStats(db: D1Database, days = 30): Promise<Overview
       activeUsers,
       pageviews,
       downloadClicks,
+      domains: DOMAIN_ORDER,
+      byDomain,
     },
   }
 }

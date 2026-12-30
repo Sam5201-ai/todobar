@@ -49,6 +49,7 @@ Use this before any public beta release.
   桌面端首页更新弹窗直接按版本号读这条记录取文案；漏录时虽会回退 `version.json.notes`，
   但跨版本场景下的「期间还发布了 N 个版本」计数会不准，且应用内「版本记录」页会缺一条
 - **`release/changelog.html` 已补条目**并前移「最新」徽标与 CTA 版本号（该页是静态快照，不会自动生成）
+- **新域 `tacco.online` 版本号同步**：跑 `node scripts/upload-site.mjs` 发布旧站后会自动调用 `sync-intl-version.mjs` 把 `release/version.json` 的版本同步到 `tacco-www-plan/site` 并上传 R2 `intl/`；若只用其他方式上传安装包，需手动补跑 `node scripts/sync-intl-version.mjs`
 
 ## Open Source
 

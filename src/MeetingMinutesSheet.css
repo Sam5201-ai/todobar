@@ -1,0 +1,350 @@
+/* 会议纪要专属弹窗（录音中实时编辑 / 历史录音回看续写） */
+.sheet-backdrop.mm-backdrop {
+  z-index: 40;
+}
+
+/* 支持上下滑动但不显示滚动轴（主窗弹窗与独立窗统一） */
+.sheet-backdrop.mm-backdrop .mm-sheet {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.sheet-backdrop.mm-backdrop .mm-sheet::-webkit-scrollbar {
+  display: none;
+}
+
+.sheet-backdrop.is-elevated {
+  z-index: 80;
+}
+
+/* 独立纪要窗内的添加/编辑待办：居中弹窗形态，不再贴底弹出 */
+.sheet-backdrop.is-centered {
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+.sheet-backdrop.is-centered .sheet {
+  width: 100%;
+  max-height: calc(100% - 8px);
+  padding: 14px 16px 14px;
+  border-radius: 14px;
+  box-shadow: 0 16px 44px rgba(15, 23, 42, 0.28);
+  animation: mm-modal-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.sheet-backdrop.is-centered .sheet::-webkit-scrollbar {
+  display: none;
+}
+
+.sheet-backdrop.is-centered .sheet-grip {
+  display: none;
+}
+
+.sheet-backdrop.is-centered.is-closing .sheet {
+  animation: mm-modal-out 160ms ease forwards;
+}
+
+@keyframes mm-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mm-modal-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+.mm-sheet {
+  max-height: 90%;
+}
+
+/* 普通弹窗内的表单滚动区 */
+.mm-scroll {
+  display: grid;
+  gap: 10px;
+}
+
+/* 主窗（工具录音页）纪要弹窗：内容区可滚动，底部按钮恒固定在弹窗底部 */
+.sheet-backdrop.mm-backdrop:not(.is-embedded) .mm-sheet {
+  box-sizing: border-box;
+  max-height: 90%;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.sheet-backdrop.mm-backdrop:not(.is-embedded) .mm-sheet > .sheet-grip {
+  flex: 0 0 auto;
+  margin: 6px auto 2px;
+}
+
+.sheet-backdrop.mm-backdrop:not(.is-embedded) .mm-sheet > .sheet-title {
+  flex: 0 0 auto;
+  padding: 4px 16px 8px;
+}
+
+.sheet-backdrop.mm-backdrop:not(.is-embedded) .mm-sheet > .mm-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 16px 12px;
+  align-content: start;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.sheet-backdrop.mm-backdrop:not(.is-embedded) .mm-sheet > .mm-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.sheet-backdrop.mm-backdrop:not(.is-embedded) .mm-sheet > .sheet-actions {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line, #e6e8ee);
+  background: var(--sidebar-bg, #fff);
+  border-radius: 0 0 16px 16px;
+}
+
+/* 独立桌面窗内：带可见边框的卡片式弹窗，底部按钮固定，内容区可滚动无滚动轴 */
+.sheet-backdrop.mm-backdrop.is-embedded {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 8px;
+  align-items: stretch;
+  background: transparent;
+  animation: none;
+  overflow: hidden;
+}
+
+.sheet-backdrop.mm-backdrop.is-embedded .mm-sheet {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  margin: 0 auto;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--line, #d5dae3);
+  border-radius: 10px;
+  background: var(--sidebar-bg, #fff);
+  box-shadow: 0 10px 32px rgba(15, 23, 42, 0.2);
+}
+
+.sheet-backdrop.mm-backdrop.is-embedded .mm-sheet > .sheet-title {
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line, #e6e8ee);
+  background: var(--subtle, #f7f8fa);
+  border-radius: 9px 9px 0 0;
+}
+
+.sheet-backdrop.mm-backdrop.is-embedded .mm-sheet > .mm-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  gap: 10px;
+  align-content: start;
+  overscroll-behavior: contain;
+  /* 支持上下滑动但不显示滚动轴 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.sheet-backdrop.mm-backdrop.is-embedded .mm-sheet > .mm-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.sheet-backdrop.mm-backdrop.is-embedded .mm-sheet > .sheet-actions {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line, #e6e8ee);
+  background: var(--sidebar-bg, #fff);
+  border-radius: 0 0 9px 9px;
+}
+
+.mm-embedded-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.mm-embedded-close {
+  border: none;
+  background: transparent;
+  color: var(--ink-2, #4a4f5a);
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.mm-embedded-close:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.mm-field {
+  display: grid;
+  gap: 5px;
+}
+
+.mm-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2, #4a4f5a);
+}
+
+.mm-label em {
+  color: #e0483a;
+  font-style: normal;
+  margin-left: 2px;
+}
+
+.mm-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line, #dfe2e8);
+  border-radius: 7px;
+  background: var(--card, #fff);
+  color: var(--ink, #24272e);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.mm-input:focus {
+  border-color: var(--accent, #4b8bff);
+}
+
+.mm-time {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--subtle, #f5f6f8);
+  color: var(--ink-2, #4a4f5a);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.mm-time strong {
+  color: var(--ink, #24272e);
+  font-weight: 600;
+}
+
+.mm-time .mm-live {
+  color: #d93b2b;
+  font-weight: 600;
+}
+
+.mm-tasks {
+  display: grid;
+  gap: 5px;
+}
+
+.mm-task-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--line, #e6e8ee);
+  border-radius: 7px;
+  background: var(--subtle, #f9fafb);
+  font-size: 12px;
+}
+
+.mm-task-row input[type='checkbox'] {
+  flex: 0 0 auto;
+  margin: 0;
+  cursor: pointer;
+}
+
+.mm-task-title {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink, #24272e);
+}
+
+.mm-task-row.is-done .mm-task-title {
+  text-decoration: line-through;
+  color: var(--ink-3, #9aa0aa);
+}
+
+.mm-task-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  font-size: 11.5px;
+  color: var(--ink-2, #5b6270);
+}
+
+.mm-task-sub input[type='checkbox'] {
+  flex: 0 0 auto;
+  margin: 0;
+  cursor: pointer;
+}
+
+.mm-task-sub.is-done .mm-task-title {
+  text-decoration: line-through;
+  color: var(--ink-3, #9aa0aa);
+}
+
+.mm-task-btn {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--ink-2, #5b6270);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.mm-task-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.mm-add-task {
+  justify-self: start;
+  border: 1px dashed var(--line, #cfd4de);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--accent, #3d7cf5);
+  font-size: 12px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.mm-add-task:hover {
+  background: rgba(59, 130, 246, 0.06);
+}
+
+.mm-error {
+  color: #d93025;
+  font-size: 11.5px;
+}

@@ -1,0 +1,343 @@
+/* 会议纪要详情弹窗：独立详情视图（非置灰表单） */
+.sheet-backdrop.mmd-backdrop {
+  z-index: 42;
+}
+
+.mmd-wrap {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.mmd-sheet {
+  position: relative;
+  box-sizing: border-box;
+  width: min(100%, 460px);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--line, #dfe2e8);
+  background: var(--card, #fff);
+  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.2);
+  color: var(--ink, #24272e);
+  overflow: hidden;
+  /* 与待办页「添加事项」弹窗同款开合动画 */
+  animation: sheet-up 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.mmd-backdrop.is-closing {
+  animation: backdrop-out 180ms ease forwards;
+}
+
+.mmd-sheet.is-closing {
+  animation: sheet-down 180ms ease-in forwards;
+}
+
+.mmd-sheet.is-embedded {
+  width: calc(100% - 16px);
+  height: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  margin: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #d5dae3);
+  box-shadow: 0 10px 32px rgba(15, 23, 42, 0.2);
+  animation: none;
+}
+
+.mmd-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--line, #e6e8ee);
+  background: var(--subtle, #f7f8fa);
+}
+
+.mmd-head-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink, #24272e);
+  white-space: nowrap;
+}
+
+.mmd-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mmd-head-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line, #dfe2e8);
+  border-radius: 6px;
+  background: var(--card, #fff);
+  color: var(--ink-2, #4a4f5a);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mmd-head-btn:hover {
+  border-color: var(--accent, #4b8bff);
+  color: var(--accent, #3d7cf5);
+}
+
+.mmd-head-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mmd-head-btn.is-danger:hover {
+  border-color: #e0483a;
+  color: #d93025;
+}
+
+.mmd-head-btn.is-close {
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.mmd-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 支持上下滑动但不显示滚动轴（独立桌面窗与主窗弹窗统一） */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding: 14px 14px 18px;
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+
+.mmd-body::-webkit-scrollbar {
+  display: none;
+}
+
+.mmd-title {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: var(--ink, #24272e);
+  word-break: break-word;
+}
+
+.mmd-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--subtle, #f5f6f8);
+  font-size: 12px;
+  color: var(--ink-2, #4a4f5a);
+}
+
+.mmd-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mmd-meta strong {
+  color: var(--ink, #24272e);
+  font-weight: 600;
+}
+
+.mmd-meta .mmd-live {
+  color: #d93b2b;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.mmd-meta-time {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--ink-3, #9aa0aa);
+}
+
+.mmd-section {
+  display: grid;
+  gap: 7px;
+}
+
+.mmd-section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--ink-2, #5b6270);
+}
+
+.mmd-richtext {
+  padding: 10px 11px;
+  border: 1px solid var(--line, #e6e8ee);
+  border-radius: 8px;
+  background: var(--subtle, #fafbfc);
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink, #24272e);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.mmd-richtext ul,
+.mmd-richtext ol {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+
+.mmd-richtext h1,
+.mmd-richtext h2,
+.mmd-richtext h3,
+.mmd-richtext h4 {
+  margin: 6px 0 4px;
+  line-height: 1.35;
+}
+
+.mmd-attendees {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mmd-chip {
+  padding: 4px 9px;
+  border: 1px solid var(--line, #dfe2e8);
+  border-radius: 999px;
+  background: var(--subtle, #f5f6f8);
+  font-size: 11.5px;
+  color: var(--ink, #24272e);
+}
+
+.mmd-empty {
+  padding: 9px 11px;
+  border: 1px dashed var(--line, #e2e5ec);
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: var(--ink-3, #9aa0aa);
+}
+
+.mmd-tasks {
+  display: grid;
+  gap: 4px;
+}
+
+.mmd-task-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--line, #e6e8ee);
+  border-radius: 7px;
+  background: var(--subtle, #f9fafb);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mmd-task-row.is-sub {
+  border-color: transparent;
+  background: transparent;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  font-size: 11.5px;
+  color: var(--ink-2, #5b6270);
+}
+
+.mmd-task-row input[type='checkbox'] {
+  flex: 0 0 auto;
+  margin: 0;
+  cursor: pointer;
+}
+
+.mmd-task-title {
+  flex: 1 1 auto;
+  color: var(--ink, #24272e);
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+.mmd-task-row.is-done .mmd-task-title {
+  text-decoration: line-through;
+  color: var(--ink-3, #9aa0aa);
+}
+
+/* 删除确认弹层 */
+.mmd-confirm-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(15, 23, 42, 0.38);
+}
+
+.mmd-confirm {
+  width: min(100%, 310px);
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--card, #fff);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.25);
+  display: grid;
+  gap: 8px;
+}
+
+.mmd-confirm-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink, #24272e);
+}
+
+.mmd-confirm-body {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-2, #5b6270);
+}
+
+.mmd-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.mmd-confirm-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line, #dfe2e8);
+  border-radius: 6px;
+  background: var(--card, #fff);
+  color: var(--ink, #24272e);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mmd-confirm-actions button.is-danger {
+  border-color: #d93025;
+  background: #e0483a;
+  color: #fff;
+}

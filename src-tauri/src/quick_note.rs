@@ -5,17 +5,19 @@
 //! 快捷键触发后直接显示窗口，会员闸门在前端（需要 hasFullAccess 与提示文案）。
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::{
     Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const WINDOW_LABEL: &str = "quick-note";
 const WIN_W: f64 = 460.0;
 const WIN_H: f64 = 360.0;
+/** 用户自定义拉伸上限（当前 460×360 即最小尺寸，口径同会议纪要独立窗）。 */
+const MAX_W: f64 = 960.0;
+const MAX_H: f64 = 900.0;
 
 /// 当前托管的「全局速记」快捷键，供下次注册前注销。
 #[derive(Default)]
@@ -60,21 +62,26 @@ fn suppress_quick_note_dwm_frame(win: &WebviewWindow) {
 #[cfg(not(windows))]
 fn suppress_quick_note_dwm_frame(_win: &WebviewWindow) {}
 
-/// ★2026-11-24 全局速记：正文文本框拉伸 → 窗口高度跟随。
-/// 由前端 ResizeObserver 驱动（卡片实际高度换算的逻辑像素），Rust 侧直接
-/// set_size 自己的窗口——不依赖 capability 通配匹配，`resizable(false)` 只拦
-/// 用户拖拽边缘、不影响程序化 resize。钳制 [360, 600] 双保险（CSS 侧
-/// max-height: 340 才是真正的拉伸上限）。
+/// 全局速记：程序化调整窗口尺寸（兼容仅传 height 的历史调用）。
+/// 用户已可直接拉伸原生窗边框，本命令保留给首开/恢复兜底，宽高均钳制在 min/max 内。
 #[tauri::command]
 pub async fn quick_note_resize(
     app: tauri::AppHandle,
-    height: f64,
+    width: Option<f64>,
+    height: Option<f64>,
 ) -> Result<(), String> {
     let Some(win) = app.get_webview_window(WINDOW_LABEL) else {
         return Err("quick-note window not found".into());
     };
-    let h = height.clamp(WIN_H, 600.0);
-    win.set_size(tauri::LogicalSize::new(WIN_W, h))
+    let cur = win.inner_size().map_err(|e| e.to_string())?;
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let w = width
+        .unwrap_or(cur.width as f64 / sf)
+        .clamp(WIN_W, MAX_W);
+    let h = height
+        .unwrap_or(cur.height as f64 / sf)
+        .clamp(WIN_H, MAX_H);
+    win.set_size(tauri::LogicalSize::new(w, h))
         .map_err(|e| e.to_string())
 }
 
@@ -193,13 +200,15 @@ fn open_inner(app: tauri::AppHandle, force_show: bool) {
         // ⚠️ 必须与主窗口 additionalBrowserArgs 完全一致（0.4.38 血案根因）。
         .additional_browser_args(crate::BROWSER_ARGS)
         .inner_size(WIN_W, WIN_H)
+        .min_inner_size(WIN_W, WIN_H)
+        .max_inner_size(MAX_W, MAX_H)
         .decorations(false)
         .transparent(true)
         .visible(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
-        .resizable(false)
+        .resizable(true)
         .shadow(false);
 
         match builder.build() {
@@ -214,7 +223,7 @@ fn open_inner(app: tauri::AppHandle, force_show: bool) {
                         st.0.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                     #[cfg(target_os = "macos")]
-                    center_and_show_on_main_monitor(&win);
+                    center_on_main_monitor(&win);
                 } else {
                     crate::append_app_log("[quick-note] build() Ok 但探活失败(ghost)");
                     let _ = win.close();
@@ -225,9 +234,10 @@ fn open_inner(app: tauri::AppHandle, force_show: bool) {
     });
 }
 
-/// macOS：Rust 侧直接居中主显示器并 show（绕开前端 cursorPosition 坐标系差异）。
+/// macOS：仅按默认尺寸居中定位，不在此 show/focus：
+/// 前端挂载后先恢复记忆的尺寸与位置，再统一 show，避免闪一下默认位置。
 #[cfg(target_os = "macos")]
-fn center_and_show_on_main_monitor(win: &WebviewWindow) {
+fn center_on_main_monitor(win: &WebviewWindow) {
     use tauri::PhysicalPosition;
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let pos = monitor.position();
@@ -239,8 +249,6 @@ fn center_and_show_on_main_monitor(win: &WebviewWindow) {
         let y = pos.y + ((size.height as i32) - h) / 2;
         let _ = win.set_position(PhysicalPosition::new(x, y));
     }
-    let _ = win.show();
-    let _ = win.set_focus();
 }
 
 /// 收起录入窗（前端保存 / Esc 调用）。
@@ -260,22 +268,35 @@ pub fn register_quick_note_shortcut(
     state: tauri::State<'_, QuickNoteShortcutState>,
     shortcut: String,
 ) -> Result<(), String> {
-    let gs = app.global_shortcut();
+    let sc = shortcut.trim().to_string();
+    if let Some(reason) = crate::shortcut_guard::disallowed_global_shortcut(&sc) {
+        return Err(format!("随手记快捷键 “{sc}” 不可用：{reason}"));
+    }
+    let registry = app.state::<crate::shortcut_registry::GlobalShortcutRegistry>();
     let prev = state.managed.lock().unwrap().clone();
     if !prev.trim().is_empty() {
-        let _ = gs.unregister(prev.as_str());
+        registry.unbind(&app, prev.as_str());
     }
-    let sc = shortcut.trim().to_string();
     if sc.is_empty() {
         *state.managed.lock().unwrap() = String::new();
         return Ok(());
     }
-    gs.on_shortcut(sc.as_str(), move |app, _sc, event| {
-        if event.state() == ShortcutState::Pressed {
-            let _ = app.emit_to("main", "quick-note-open-trigger", ());
+    let bind = |sc: &str| {
+        registry.bind(
+            &app,
+            sc,
+            Arc::new(move |app| {
+                let _ = app.emit_to("main", "quick-note-open-trigger", ());
+            }),
+        )
+    };
+    if let Err(e) = bind(&sc) {
+        if !prev.trim().is_empty() {
+            let _ = bind(&prev);
+            crate::append_app_log(&format!("[quick-note] 快捷键注册失败，已回滚旧键: {prev}"));
         }
-    })
-    .map_err(|e| format!("随手记快捷键 “{sc}” 注册失败: {e}"))?;
+        return Err(e);
+    }
     crate::append_app_log(&format!("[quick-note] 快捷键已注册: {sc}"));
     *state.managed.lock().unwrap() = sc;
     Ok(())

@@ -16,6 +16,7 @@ import {
   register,
   logout,
   sendCode,
+  changeEmail,
   changePassword,
   fetchDevices,
   revokeDevice,
@@ -39,7 +40,7 @@ import { t, useI18n } from './i18n'
 // 会员购买:链动小铺激活码商品页(系统浏览器打开,capabilities 已白名单该域名)
 const PURCHASE_URL = 'https://wzyp.cn/item/w5s7m5'
 
-type ModalView = 'auth' | 'password' | 'devices' | null
+type ModalView = 'auth' | 'password' | 'devices' | 'email' | null
 
 // ---------------------------------------------------------------------------
 // 「记住账号」(多账号):勾选状态下成功登录的账号密码进入本地列表,下次打开
@@ -452,6 +453,9 @@ export function AccountSetting({
               <button type="button" onClick={() => setModalView('password')} disabled={busy}>
                 {t('account.changePassword')}
               </button>
+              <button type="button" onClick={() => setModalView('email')} disabled={busy}>
+                {t('account.changeEmail')}
+              </button>
               <button type="button" onClick={() => setModalView('devices')} disabled={busy}>
                 {t('device.short')}
               </button>
@@ -545,7 +549,7 @@ export function AccountSetting({
               // 先切到该账号的独立本地库(首次登录会把游客数据并入),再开同步:
               // 保证云端补齐落在正确的库,换账号登录后互不见对方数据、绝不互传。
               try {
-                const migrated = (await onSwitchProfile?.(acc.email)) ?? 0
+                const migrated = (await onSwitchProfile?.(acc.uid ?? acc.email)) ?? 0
                 if (migrated > 0) setMsg({ kind: 'ok', text: t('sync.mergedLocal', { count: migrated }) })
               } catch (e) {
                 setMsg({ kind: 'err', text: t('account.switchFail', { message: (e as Error).message }) })
@@ -557,6 +561,11 @@ export function AccountSetting({
             setAccount(null)
             setModalView('auth')
             onSyncChange({ enabled: false, token: '' })
+          }}
+          onEmailChanged={(acc) => {
+            setAccount(acc)
+            setModalView(null)
+            setMsg({ kind: 'ok', text: t('account.changeEmailDone') })
           }}
         />
       ) : null}
@@ -771,6 +780,7 @@ export function AccountModal({
   onOpenReset,
   onLoggedIn,
   onPasswordChanged,
+  onEmailChanged,
 }: {
   view: Exclude<ModalView, null>
   account: AccountState | null
@@ -778,6 +788,7 @@ export function AccountModal({
   onOpenReset: () => void
   onLoggedIn: (acc: AccountState) => void
   onPasswordChanged: () => void
+  onEmailChanged?: (acc: AccountState) => void
 }) {
   const { t } = useI18n()
   // auth 表单
@@ -807,6 +818,12 @@ export function AccountModal({
   const [countdown, setCountdown] = useState(0)
   // 设备管理
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null)
+  // 修改邮箱(双码):新邮箱与当前邮箱各自独立倒计时
+  const [newEmail, setNewEmail] = useState('')
+  const [newCode, setNewCode] = useState('')
+  const [oldCode, setOldCode] = useState('')
+  const [newCd, setNewCd] = useState(0)
+  const [oldCd, setOldCd] = useState(0)
 
   // 弹窗打开即预取设备指纹(reg query 子进程较慢),登录/注册时直接取缓存,省去串行等待;
   // 同时预热到云端的 DNS/TLS 连接:国内链路冷启动握手要 0.5~2s,预热后真正提交登录
@@ -816,11 +833,31 @@ export function AccountModal({
     void fetch(`${AUTH_BASE}/api/health`, { keepalive: true }).catch(() => {})
   }, [])
 
+  // 修改密码始终针对当前登录邮箱:进入该视图或账号邮箱变更(改邮箱成功)后,同步邮箱框,
+  // 不影响登录/注册表单的「记住账号」选择与本机已记住账号列表。
+  useEffect(() => {
+    if (view === 'password' && account?.email) {
+      setEmail(account.email)
+      setCode('')
+      setMsg(null)
+    }
+  }, [view, account?.email])
+
   useEffect(() => {
     if (countdown <= 0) return
     const t = setTimeout(() => setCountdown((c) => c - 1), 1000)
     return () => clearTimeout(t)
   }, [countdown])
+  useEffect(() => {
+    if (newCd <= 0) return
+    const t = setTimeout(() => setNewCd((c) => c - 1), 1000)
+    return () => clearTimeout(t)
+  }, [newCd])
+  useEffect(() => {
+    if (oldCd <= 0) return
+    const t = setTimeout(() => setOldCd((c) => c - 1), 1000)
+    return () => clearTimeout(t)
+  }, [oldCd])
 
   useEffect(() => {
     if (view !== 'devices') return
@@ -899,6 +936,49 @@ export function AccountModal({
     }
   }
 
+  async function handleSendChangeCode(kind: 'change_old' | 'change_new') {
+    setMsg(null)
+    const target = kind === 'change_old' ? account?.email?.trim() ?? '' : newEmail.trim()
+    if (!target) {
+      setMsg({ kind: 'err', text: t('account.errEmailRequired') })
+      return
+    }
+    if (kind === 'change_new' && target.toLowerCase() === account?.email?.toLowerCase()) {
+      setMsg({ kind: 'err', text: t('account.changeEmailSame') })
+      return
+    }
+    if (kind === 'change_old' ? oldCd > 0 : newCd > 0) return
+    setBusy(true)
+    try {
+      await sendCode(target, kind)
+      if (kind === 'change_old') setOldCd(60)
+      else setNewCd(60)
+      setMsg({ kind: 'ok', text: t('account.codeSent') })
+    } catch (e) {
+      setMsg({ kind: 'err', text: (e as Error).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleChangeEmail() {
+    setMsg(null)
+    if (!newEmail.trim() || !newCode.trim() || !oldCode.trim()) {
+      setMsg({ kind: 'err', text: t('account.errBothCodes') })
+      return
+    }
+    setBusy(true)
+    try {
+      const acc = await changeEmail(newEmail.trim(), newCode.trim(), oldCode.trim())
+      onEmailChanged?.(acc)
+      onClose()
+    } catch (e) {
+      setMsg({ kind: 'err', text: (e as Error).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function handleRevoke(token: string) {
     try {
       await revokeDevice(token)
@@ -942,7 +1022,9 @@ export function AccountModal({
   const title =
     view === 'password'
       ? t('account.changePassword')
-      : view === 'devices'
+      : view === 'email'
+        ? t('account.changeEmailTitle')
+        : view === 'devices'
         ? t('device.manage')
         : tab === 'login'
           ? t('account.loginTitle')
@@ -1157,6 +1239,57 @@ export function AccountModal({
             </button>
             <div className="sync-status" style={{ fontSize: 11 }}>
               {t('account.passwordChangedHint')}
+            </div>
+            {msgEl}
+          </>
+        ) : null}
+
+        {view === 'email' ? (
+          <>
+            <label className="labeled-input">
+              <span>
+                <strong>{t('account.currentEmailLabel')}</strong>
+              </span>
+              <input value={account?.email ?? ''} readOnly />
+            </label>
+            <Field
+              label={t('account.newEmailLabel')}
+              value={newEmail}
+              placeholder={t('account.newEmailPlaceholder')}
+              onChange={setNewEmail}
+            />
+            <div className="account-code-row">
+              <Field label={t('account.newCodeLabel')} value={newCode} placeholder={t('account.codePlaceholder')} onChange={setNewCode} />
+              <button
+                type="button"
+                className="sync-now-button account-code-btn"
+                onClick={() => void handleSendChangeCode('change_new')}
+                disabled={busy || newCd > 0}
+              >
+                {newCd > 0 ? `${newCd}s` : t('account.getCode')}
+              </button>
+            </div>
+            <div className="account-code-row">
+              <Field label={t('account.oldCodeLabel')} value={oldCode} placeholder={t('account.codePlaceholder')} onChange={setOldCode} />
+              <button
+                type="button"
+                className="sync-now-button account-code-btn"
+                onClick={() => void handleSendChangeCode('change_old')}
+                disabled={busy || oldCd > 0}
+              >
+                {oldCd > 0 ? `${oldCd}s` : t('account.getCode')}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="sync-now-button"
+              onClick={() => void handleChangeEmail()}
+              disabled={busy}
+            >
+              {busy ? t('feedback.submitting') : t('account.confirmChange')}
+            </button>
+            <div className="sync-status" style={{ fontSize: 11 }}>
+              {t('account.changeEmailHint')}
             </div>
             {msgEl}
           </>

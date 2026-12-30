@@ -73,11 +73,14 @@ export type TopbarToolsPref = {
   order: TopbarToolId[]
   /** 勾选启用的工具,按 order 排序;至少保留 1 个。 */
   enabled: TopbarToolId[]
+  /** 老用户新工具迁移已完成标记：完成后一律尊重用户 enabled，不再强补 MIGRATE_IDS。 */
+  migrated?: boolean
 }
 
 export const DEFAULT_TOPBAR_TOOLS: TopbarToolsPref = {
   order: TOPBAR_TOOLS.map((t) => t.id),
   enabled: TOPBAR_TOOLS.map((t) => t.id),
+  migrated: true,
 }
 
 /** 工具显示名 / tooltip 的词条映射(注册表里的 name/tip 仅作中文参考,展示一律经 t())。 */
@@ -130,18 +133,21 @@ const BY_ID = Object.fromEntries(TOPBAR_TOOLS.map((t) => [t.id, t])) as Record<
  * 就既不在顶栏也不在「⋯ 更多」→ 老用户永远找不到入口。这里对「已存过偏好」的用户
  * 一次性把这些新工具补进 enabled(排在 sync 前的位置由 order 决定),保证可达。
  * ⚠️ 不升 SIDEBAR_SETTINGS_KEY(升 key 会让磁盘并发回灌覆盖主题/宽度/快捷键)。
- * 只在 rawEnabled 非空数组(老用户确实配置过)时追加;新用户 rawEnabled=null 走全启用。
+ * 只在 rawEnabled 非空数组(老用户确实配置过)且尚未迁移(raw.migrated !== true)时追加一次；
+ * 归一化结果会带 migrated:true 并随设置落盘，之后用户取消勾选这些入口不再被强补回来。
+ * 新用户 rawEnabled=null 走全启用默认。
  */
 const MIGRATE_IDS: TopbarToolId[] = ['clothesline', 'archive', 'quickNote']
 
 /**
- * 归一化:过滤未知 id / 去重 / 补齐后加的工具 / 保证至少启用 1 个。
+ * 归一化:过滤未知 id / 去重 / 补齐后加的工具 / 保证至少启用 1 个 / 一次性老用户迁移。
  * 老版本没有该字段时返回全启用默认;偏好升级或手工改坏 localStorage 都不会白屏。
  */
 export function sanitizeTopbarTools(value: unknown): TopbarToolsPref {
   const raw = (value && typeof value === 'object' ? value : {}) as {
     order?: unknown
     enabled?: unknown
+    migrated?: unknown
   }
   const order: TopbarToolId[] = []
   if (Array.isArray(raw.order)) {
@@ -157,15 +163,20 @@ export function sanitizeTopbarTools(value: unknown): TopbarToolsPref {
   let enabled = rawEnabled
     ? order.filter((id) => rawEnabled.includes(id))
     : [...order]
-  // 老用户显式迁移:已存过偏好但缺新工具时补进 enabled,保证入口可达。
-  if (rawEnabled) {
+  // 老用户一次性迁移:仅首次读到无 migrated 标记的旧偏好时补进 enabled，
+  // 迁移标记随设置落盘后，用户后续手动取消这些入口必须被完整保留。
+  if (rawEnabled && raw.migrated !== true) {
     for (const id of MIGRATE_IDS) {
       if (!enabled.includes(id)) enabled.push(id)
     }
     // enabled 必须跟随 order 的相对顺序,否则顶栏排序会错乱。
     enabled = order.filter((id) => enabled.includes(id))
   }
-  return { order, enabled: enabled.length > 0 ? enabled : [order[0]] }
+  return {
+    order,
+    enabled: enabled.length > 0 ? enabled : [order[0]],
+    migrated: true,
+  }
 }
 
 /**

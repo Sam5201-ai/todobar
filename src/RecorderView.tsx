@@ -21,6 +21,7 @@ import './RecorderView.css'
 import {
   AlertTriangle,
   Check,
+  ClipboardList,
   FolderOpen,
   Mic,
   Pause,
@@ -29,18 +30,28 @@ import {
   Search,
   Settings2,
   Square,
-  StickyNote,
   Trash2,
   X,
 } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
+import { emit, listen } from '@tauri-apps/api/event'
 import { open as pickDirectory } from '@tauri-apps/plugin-dialog'
 import { useAccount } from './membership'
 import { memberOnly, OPEN_LOGIN_GUIDE_EVENT } from './account'
 import { loadDiskPref } from './prefs'
 import { t, useI18n } from './i18n'
 import {
+  CL_MINUTES_RECORDINGS_CHANGED,
+  CL_RECORDER_MINUTES_TITLE,
+} from './clothesline/bridge'
+import { MeetingMinutesSheet, type MeetingMinutesValue } from './MeetingMinutesSheet'
+import { MeetingMinutesDetail } from './MeetingMinutesDetail'
+import { richToPlain } from './utils/richtext'
+import type { DraftNode, DueRange } from './AddTaskSheet'
+import type { Recurrence, Task } from './types'
+import {
   cancelRecording,
+  getLiveMinutes,
   getRecorderLevel,
   loadRecordings,
   loadRecordingsDir,
@@ -51,6 +62,7 @@ import {
   saveRecordings,
   saveRecordingsDir,
   sanitizeFileName,
+  setLiveMinutes,
   startRecording,
   stopRecording,
   useRecorderSnapshot,
@@ -59,8 +71,26 @@ import {
 
 /** 声波条数量。 */
 const WAVE_BARS = 28
-/** 备注字数上限。 */
-const NOTE_MAX = 20
+
+/** 会议纪要依赖的待办读写能力，由主窗注入，保证与待办页同一数据源。 */
+export interface RecorderViewProps {
+  tasks: Task[]
+  onAddTaskTree: (
+    mainTitle: string,
+    subs: DraftNode[],
+    recurrence: Recurrence | null,
+    dueRange: DueRange | null,
+  ) => string | null
+  onUpdateTaskTree: (
+    taskId: string,
+    mainTitle: string,
+    subs: DraftNode[],
+    recurrence: Recurrence | null,
+    dueRange: DueRange | null,
+  ) => void
+  onToggleTask: (taskId: string) => void
+  onLocked: (feature: string) => void
+}
 
 // ---------------------------------------------------------------------------
 // 格式化
@@ -173,22 +203,32 @@ interface RecToast {
   kind: ToastKind
   text: string
 }
+type MeetingMinutesTarget = { live: boolean; id?: string }
 
-export function RecorderView(): ReactNode {
+export function RecorderView({
+  tasks,
+  onAddTaskTree,
+  onUpdateTaskTree,
+  onToggleTask,
+  onLocked,
+}: RecorderViewProps): ReactNode {
   const snap = useRecorderSnapshot()
   const { fullAccess, account } = useAccount()
   const { t } = useI18n()
 
   const [list, setList] = useState<RecordingMeta[]>(() => loadRecordings())
+  /** 同步镜像，确保同一轮异步里多次 persist（如先重命名音频、再写纪要）不互相覆盖旧数组。 */
+  const listRef = useRef<RecordingMeta[]>(list)
   const [missing, setMissing] = useState<Set<string>>(() => new Set())
   const [query, setQuery] = useState('')
   const [toast, setToast] = useState<RecToast | null>(null)
 
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
-  /** 备注弹窗目标(关即卸载,见 RecSheet)。 */
-  const [noteTarget, setNoteTarget] = useState<RecordingMeta | null>(null)
-  const [noteDraft, setNoteDraft] = useState('')
+  /** 会议纪要弹窗目标：live=进行中录音草稿；历史记录默认进详情，点编辑再切 edit。 */
+  const [minutesTarget, setMinutesTarget] = useState<
+    { live: boolean; id?: string; mode: 'detail' | 'edit' } | null
+  >(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
   // 保存位置:'' = 默认「文档\Tacco录音」
@@ -234,6 +274,7 @@ export function RecorderView(): ReactNode {
         }
       }
       if (!alive) return
+      listRef.current = current
       setList(current)
     }
     void boot()
@@ -279,7 +320,10 @@ export function RecorderView(): ReactNode {
   useEffect(() => {
     const r = snap.lastResult
     if (!r) return
-    setList(loadRecordings())
+    const fresh = loadRecordings()
+    listRef.current = fresh
+    setList(fresh)
+    void emit(CL_MINUTES_RECORDINGS_CHANGED, { source: 'recorder-view' }).catch(() => undefined)
     const text = r.savedOk
       ? t('recorder.saved', { dur: fmtDur(r.durationMs) })
       : t('recorder.savedTail', { dur: fmtDur(r.durationMs) })
@@ -343,10 +387,28 @@ export function RecorderView(): ReactNode {
     else if (snap.status === 'paused') resumeRecording()
   }
 
-  const persist = (next: RecordingMeta[]) => {
+  const persist = (updater: (prev: RecordingMeta[]) => RecordingMeta[]) => {
+    const next = updater(listRef.current)
+    listRef.current = next
     setList(next)
-    saveRecordings(next)
+    if (!saveRecordings(next)) showToast('warn', t('meeting.storageFull'))
+    void emit(CL_MINUTES_RECORDINGS_CHANGED, { source: 'recorder-view' }).catch(() => undefined)
   }
+
+  // 独立桌面窗改了录音/纪要 → 主窗列表同步刷新（忽略自己发出的广播）。
+  useEffect(() => {
+    let un: (() => void) | undefined
+    void listen<{ source?: string }>(CL_MINUTES_RECORDINGS_CHANGED, (e) => {
+      if (e.payload?.source === 'recorder-view') return
+      const fresh = loadRecordings()
+      listRef.current = fresh
+      setList(fresh)
+    }).then((fn) => {
+      if (un) fn()
+      else un = fn
+    }).catch(() => undefined)
+    return () => un?.()
+  }, [])
 
   // 后端有两类 Err:文件确实丢失(「录音文件不存在或已被移动」)与打开系统失败
   // (如「打开录音失败: os error」)。只有前者才标记丢失,否则会误报已存在的文件。
@@ -413,7 +475,7 @@ export function RecorderView(): ReactNode {
   const handleCleanupMissing = () => {
     const n = missing.size
     if (n === 0) return
-    persist(list.filter((r) => !missing.has(r.id)))
+    persist((prev) => prev.filter((r) => !missing.has(r.id)))
     setMissing(new Set())
     setConfirmDeleteId(null)
     showToast('ok', t('recorder.cleaned', { n }))
@@ -425,7 +487,7 @@ export function RecorderView(): ReactNode {
     } catch {
       /* 文件已不在也照样清记录 */
     }
-    persist(list.filter((r) => r.id !== item.id))
+    persist((prev) => prev.filter((r) => r.id !== item.id))
     setConfirmDeleteId(null)
     showToast('ok', t('recorder.deleted'))
   }
@@ -440,6 +502,7 @@ export function RecorderView(): ReactNode {
     const target = list.find((r) => r.id === id)
     if (!target || target.title === title) return
     let file = target.file
+    let finalTitle = title
     if (!missing.has(id)) {
       try {
         file = await invoke<string>('recording_rename', {
@@ -447,24 +510,94 @@ export function RecorderView(): ReactNode {
           oldFile: target.file,
           newFile: sanitizeFileName(title),
         })
+        finalTitle = file.replace(/\.mp3$/i, '')
       } catch {
         showToast('err', t('recorder.renameFail'))
       }
     }
-    persist(list.map((r) => (r.id === id ? { ...r, title, file } : r)))
+    // 会议标题与音频文件标题双向一致：行内改名同步更新纪要标题。
+    persist((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, title: finalTitle, minutesTitle: finalTitle, file } : r)),
+    )
   }
 
-  /** 保存备注弹窗(20 字上限)。 */
-  const commitNote = () => {
-    const id = noteTarget?.id
-    if (!id) return
-    const note = noteDraft.trim()
-    setNoteTarget(null)
-    const target = list.find((r) => r.id === id)
-    if (target && target.note !== note) {
-      persist(list.map((r) => (r.id === id ? { ...r, note } : r)))
-      showToast('ok', t('recorder.noteSaved'))
+  /** 打开会议纪要弹窗；进行中编辑草稿属录音配套能力，跟随录音会员闸门。 */
+  const openMinutes = (live: boolean, id?: string) => {
+    if (live && !fullAccess) {
+      if (!account) {
+        window.dispatchEvent(new CustomEvent(OPEN_LOGIN_GUIDE_EVENT, { detail: t('feature.recorder') }))
+      } else {
+        showToast('err', memberOnly(t('feature.recorder')))
+      }
+      return
     }
+    setConfirmDeleteId(null)
+    setMinutesTarget({ live, id, mode: live ? 'edit' : 'detail' })
+  }
+
+  /** 会议标题 → 音频文件标题：保存时同步落盘，冲突自动加序号并返回实际标题。 */
+  const renameForMinutes = async (target: MeetingMinutesTarget, newTitle: string): Promise<string> => {
+    if (target.live) {
+      setLiveMinutes({ title: newTitle })
+      void emit(CL_RECORDER_MINUTES_TITLE, { title: newTitle }).catch(() => undefined)
+      return newTitle
+    }
+    const item = list.find((r) => r.id === target.id)
+    if (!item) return newTitle
+    let file = item.file
+    let finalTitle = newTitle
+    if (!missing.has(item.id)) {
+      try {
+        file = await invoke<string>('recording_rename', {
+          dir: item.dir,
+          oldFile: item.file,
+          newFile: sanitizeFileName(newTitle),
+        })
+        finalTitle = file.replace(/\.mp3$/i, '')
+      } catch {
+        showToast('err', t('recorder.renameFail'))
+      }
+    }
+    persist((prev) =>
+      prev.map((r) =>
+        r.id === item.id ? { ...r, title: finalTitle, minutesTitle: finalTitle, file } : r,
+      ),
+    )
+    return finalTitle
+  }
+
+  /** 保存会议纪要：进行中写引擎草稿，历史记录直接落盘。 */
+  const saveMinutes = (target: MeetingMinutesTarget, val: MeetingMinutesValue) => {
+    if (target.live) {
+      setLiveMinutes({
+        title: val.title,
+        attendees: val.attendees,
+        content: val.content,
+        issues: val.issues,
+        taskIds: val.taskIds,
+        saved: true,
+      })
+      showToast('ok', t('meeting.draftSaved'))
+      return
+    }
+    const id = target.id
+    if (!id) return
+    persist((prev) =>
+      prev.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              minutesTitle: val.title,
+              attendees: val.attendees,
+              content: val.content,
+              issues: val.issues,
+              taskIds: val.taskIds,
+              minutesSaved: true,
+            }
+          : r,
+      ),
+    )
+    showToast('ok', t('meeting.saved'))
   }
 
   // ---------------------------------------------------------------------------
@@ -480,9 +613,17 @@ export function RecorderView(): ReactNode {
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase()
     const filtered = q
-      ? list.filter(
-          (r) =>
-            r.title.toLowerCase().includes(q) || r.note.toLowerCase().includes(q),
+      ? list.filter((r) =>
+          [
+            r.title,
+            r.note,
+            r.attendees ?? '',
+            richToPlain(r.content),
+            richToPlain(r.issues),
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(q),
         )
       : list
     const out: { key: string; label: string; items: RecordingMeta[] }[] = []
@@ -500,6 +641,32 @@ export function RecorderView(): ReactNode {
   // ---------------------------------------------------------------------------
   // 渲染
   // ---------------------------------------------------------------------------
+
+  const minutesRecord = minutesTarget && !minutesTarget.live
+    ? list.find((r) => r.id === minutesTarget.id)
+    : undefined
+  const minutesValue: MeetingMinutesValue = minutesTarget?.live
+    ? (() => {
+        const d = getLiveMinutes()
+        return {
+          title: d?.title ?? t('recorder.untitled'),
+          attendees: d?.attendees ?? '',
+          content: d?.content ?? '',
+          issues: d?.issues ?? '',
+          taskIds: d?.taskIds ?? [],
+        }
+      })()
+    : {
+        title: minutesRecord?.minutesTitle ?? minutesRecord?.title ?? '',
+        attendees: minutesRecord?.attendees ?? '',
+        content: minutesRecord?.content ?? minutesRecord?.note ?? '',
+        issues: minutesRecord?.issues ?? '',
+        taskIds: minutesRecord?.taskIds ?? [],
+      }
+  const minutesStartedAtIso = minutesTarget?.live
+    ? (snap.startedAtIso ?? new Date().toISOString())
+    : (minutesRecord?.startedAtIso ?? minutesRecord?.createdAtIso ?? new Date().toISOString())
+  const minutesEndedAtIso = minutesTarget?.live ? null : (minutesRecord?.createdAtIso ?? null)
 
   const orbContent = () => {
     switch (snap.status) {
@@ -567,6 +734,14 @@ export function RecorderView(): ReactNode {
           <div className="rec-controls">
             <button
               type="button"
+              className="rec-btn is-minutes"
+              onClick={() => openMinutes(true)}
+            >
+              <ClipboardList size={14} />
+              {t('meeting.button')}
+            </button>
+            <button
+              type="button"
               className="rec-btn is-done"
               onClick={() => void stopRecording('manual')}
             >
@@ -576,7 +751,12 @@ export function RecorderView(): ReactNode {
             <button
               type="button"
               className="rec-btn is-cancel"
-              onClick={() => void cancelRecording()}
+              onClick={() => {
+                if ((getLiveMinutes()?.taskIds.length ?? 0) > 0) {
+                  showToast('warn', t('meeting.tasksKept'))
+                }
+                void cancelRecording()
+              }}
             >
               <X size={14} />
               {t('common.cancel')}
@@ -714,16 +894,18 @@ export function RecorderView(): ReactNode {
                         {fmtDur(item.durationMs)} · {fmtBytes(item.bytes)} ·{' '}
                         {fmtClock(item.createdAtIso)}
                       </div>
-                      {item.note ? (
+                      {item.attendees ||
+                      item.content ||
+                      item.issues ||
+                      item.note ||
+                      item.taskIds?.length ? (
                         <button
                           type="button"
-                          className="rec-note-view"
-                          onClick={() => {
-                            setNoteTarget(item)
-                            setNoteDraft(item.note)
-                          }}
+                          className="rec-minutes-btn"
+                          onClick={() => openMinutes(false, item.id)}
                         >
-                          {item.note}
+                          <ClipboardList size={12} />
+                          {t('meeting.viewMinutes')}
                         </button>
                       ) : null}
                     </div>
@@ -752,15 +934,11 @@ export function RecorderView(): ReactNode {
                         <>
                           <button
                             type="button"
-                            aria-label={t('recorder.note')}
-                            title={t('recorder.note')}
-                            onClick={() => {
-                              setConfirmDeleteId(null)
-                              setNoteTarget(item)
-                              setNoteDraft(item.note)
-                            }}
+                            aria-label={t('meeting.button')}
+                            title={t('meeting.button')}
+                            onClick={() => openMinutes(false, item.id)}
                           >
-                            <StickyNote size={14} />
+                            <ClipboardList size={14} />
                           </button>
                           <button
                             type="button"
@@ -787,7 +965,7 @@ export function RecorderView(): ReactNode {
                             title={t('recorder.delete')}
                             onClick={() => {
                               setConfirmDeleteId(item.id)
-                              setNoteTarget(null)
+                              setMinutesTarget(null)
                             }}
                           >
                             <Trash2 size={14} />
@@ -804,37 +982,54 @@ export function RecorderView(): ReactNode {
         </div>
       )}
 
-      {/* ===== 备注弹窗(底部,向上展开) ===== */}
-      {noteTarget ? (
-        <RecSheet title={t('recorder.noteSheet')} onClose={() => setNoteTarget(null)}>
-          <div className="rec-note-editor">
-            <textarea
-              className="rec-note-input"
-              value={noteDraft}
-              rows={3}
-              maxLength={NOTE_MAX}
-              placeholder={t('recorder.notePlaceholder')}
-              autoFocus
-              spellCheck={false}
-              onChange={(e) => setNoteDraft(e.target.value)}
-            />
-            <div className="rec-note-count">
-              {noteDraft.length}/{NOTE_MAX}
-            </div>
-            <div className="rec-sheet-actions">
-              <button
-                type="button"
-                className="rec-btn is-cancel"
-                onClick={() => setNoteTarget(null)}
-              >
-                {t('common.cancel')}
-              </button>
-              <button type="button" className="rec-btn is-done" onClick={commitNote}>
-                {t('common.save')}
-              </button>
-            </div>
-          </div>
-        </RecSheet>
+      {/* ===== 会议纪要：历史默认详情弹窗，点「编辑」切编辑弹窗；录音中直接编辑草稿 ===== */}
+      {minutesTarget && minutesTarget.mode === 'detail' ? (
+        <MeetingMinutesDetail
+          value={minutesValue}
+          startedAtIso={minutesStartedAtIso}
+          endedAtIso={minutesEndedAtIso}
+          tasks={tasks}
+          onToggleTask={onToggleTask}
+          onEdit={() => setMinutesTarget((prev) => (prev ? { ...prev, mode: 'edit' } : null))}
+          onDelete={() => {
+            const item = list.find((r) => r.id === minutesTarget.id)
+            setMinutesTarget(null)
+            if (item) void handleDelete(item)
+          }}
+          onClose={() => setMinutesTarget(null)}
+          onToast={(text) => showToast('ok', text)}
+        />
+      ) : minutesTarget ? (
+        <MeetingMinutesSheet
+          value={minutesValue}
+          startedAtIso={minutesStartedAtIso}
+          endedAtIso={minutesEndedAtIso}
+          tasks={tasks}
+          onRenameTitle={(newTitle) => renameForMinutes(minutesTarget, newTitle)}
+          onAddTaskTree={onAddTaskTree}
+          onUpdateTaskTree={onUpdateTaskTree}
+          onToggleTask={onToggleTask}
+          onUnlinkTask={(taskId) => {
+            if (minutesTarget.live) {
+              const cur = getLiveMinutes()
+              if (cur) setLiveMinutes({ taskIds: cur.taskIds.filter((x) => x !== taskId) })
+            } else {
+              const id = minutesTarget.id
+              if (id) {
+                persist((prev) =>
+                  prev.map((r) =>
+                    r.id === id
+                      ? { ...r, taskIds: (r.taskIds ?? []).filter((x) => x !== taskId) }
+                      : r,
+                  ),
+                )
+              }
+            }
+          }}
+          onLocked={onLocked}
+          onClose={() => setMinutesTarget(null)}
+          onSave={(val) => saveMinutes(minutesTarget, val)}
+        />
       ) : null}
 
       {/* ===== 保存位置弹窗(底部,向上展开) ===== */}

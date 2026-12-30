@@ -234,11 +234,14 @@ function authHeaders(): Record<string, string> {
 }
 
 async function errMsg(res: Response): Promise<string> {
+  let raw = ''
   try {
-    const d = (await res.json()) as { error?: unknown }
+    raw = await res.text()
+    const d = JSON.parse(raw) as { error?: unknown }
     if (d && typeof d.error === 'string' && d.error) return d.error
   } catch {
-    /* 非 JSON */
+    /* 非 JSON:后端 unauthorized()/网关可能返回纯文本 */
+    if (raw && raw.length <= 120 && !raw.trimStart().startsWith('<')) return raw.trim()
   }
   return t('account.requestFail', { code: res.status })
 }
@@ -277,10 +280,15 @@ async function timedAuthFetch(label: string, url: string, init: RequestInit): Pr
   }
 }
 
-export async function sendCode(email: string, purpose: 'register' | 'reset'): Promise<void> {
+export type SendCodePurpose = 'register' | 'reset' | 'change_old' | 'change_new'
+
+export async function sendCode(email: string, purpose: SendCodePurpose): Promise<void> {
+  // 双用途验证码(修改邮箱)要求已登录:必须带会话令牌,否则后端 401。
+  const authed = purpose === 'change_old' || purpose === 'change_new'
+  if (authed && !loadAccount()?.token) throw new Error('请先登录')
   const res = await timedAuthFetch(`sendCode:${purpose}`, `${AUTH_BASE}/api/auth/send-code`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: authed ? authHeaders() : { 'content-type': 'application/json' },
     body: JSON.stringify({ email, purpose }),
   })
   if (!res.ok) throw new Error(await errMsg(res))
@@ -348,6 +356,38 @@ export async function logout(): Promise<void> {
     /* 网络异常也照常清本地态 */
   }
   saveAccount(null)
+}
+
+/** 修改登录邮箱:旧邮箱码 + 新邮箱码双验证。
+ *  成功仅更新本地 AccountState.email(uid/token/会员态不变),本地分库已按 uid 定位故无需迁库。 */
+export async function changeEmail(
+  newEmail: string,
+  newCode: string,
+  oldCode: string,
+): Promise<AccountState> {
+  const cur = loadAccount()
+  if (!cur) throw new Error('请先登录')
+  const res = await timedAuthFetch('changeEmail', `${AUTH_BASE}/api/auth/email`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ newEmail, newCode, oldCode }),
+  })
+  if (!res.ok) throw new Error(await errMsg(res))
+  const data = (await res.json()) as { ok: boolean; user?: AccountUser }
+  const next: AccountState = {
+    ...cur,
+    email: data.user?.email ?? newEmail,
+    ...(data.user
+      ? {
+          activated: data.user.activated,
+          trialEndsAt: data.user.trialEndsAt,
+          nickname: data.user.nickname ?? cur.nickname,
+          avatar: data.user.avatar ?? cur.avatar,
+        }
+      : {}),
+  }
+  saveAccount(next)
+  return next
 }
 
 /** 修改密码:成功后所有设备会话失效,需重新登录。 */

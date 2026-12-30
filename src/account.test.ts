@@ -54,6 +54,7 @@ function meResponse(user: Record<string, unknown>): Response {
 }
 
 let storage: MemStorage
+const originalCrypto = globalThis.crypto
 
 beforeEach(() => {
   storage = new MemStorage()
@@ -64,13 +65,19 @@ beforeEach(() => {
     addEventListener: () => {},
     removeEventListener: () => {},
   }
+  // 仅替换 randomUUID,保留 subtle/getRandomValues,并在结束后还原,避免污染同进程的 dodo 验签测试
   Object.defineProperty(globalThis, 'crypto', {
-    value: { randomUUID: () => 'uuid-test' },
+    value: {
+      subtle: originalCrypto?.subtle,
+      getRandomValues: originalCrypto?.getRandomValues?.bind(originalCrypto),
+      randomUUID: () => 'uuid-test',
+    },
     configurable: true,
   })
 })
 
 afterEach(() => {
+  Object.defineProperty(globalThis, 'crypto', { value: originalCrypto, configurable: true })
   vi.restoreAllMocks()
 })
 
@@ -167,5 +174,55 @@ describe('refreshAccount(会员状态云端对齐)', () => {
     const headers = init.headers as Record<string, string>
     expect(headers.authorization).toBe('Bearer tok-123')
     expect(headers['x-sync-token']).toBe('tok-123')
+  })
+})
+
+describe('sendCode(修改邮箱双用途需带登录态)', () => {
+  it('change_old/change_new 携带 authorization 与 x-sync-token', async () => {
+    seedAccount({ token: 'tok-123' })
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })),
+    )
+    ;(globalThis as any).fetch = fetchSpy
+    const { sendCode } = await import('./account')
+    await sendCode('new@example.com', 'change_new')
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toContain('/api/auth/send-code')
+    const headers = init.headers as Record<string, string>
+    expect(headers.authorization).toBe('Bearer tok-123')
+    expect(headers['x-sync-token']).toBe('tok-123')
+    expect(JSON.parse(String(init.body))).toEqual({
+      email: 'new@example.com',
+      purpose: 'change_new',
+    })
+  })
+
+  it('未登录发双用途码:直接报错,不发请求', async () => {
+    const fetchSpy = vi.fn()
+    ;(globalThis as any).fetch = fetchSpy
+    const { sendCode } = await import('./account')
+    await expect(sendCode('a@example.com', 'change_old')).rejects.toThrow('请先登录')
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('register 保持无鉴权头', async () => {
+    seedAccount({ token: 'tok-123' })
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })),
+    )
+    ;(globalThis as any).fetch = fetchSpy
+    const { sendCode } = await import('./account')
+    await sendCode('a@example.com', 'register')
+    const [, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit]
+    expect((init.headers as Record<string, string>).authorization).toBeUndefined()
+  })
+
+  it('后端返回纯文本 401 时展示文本而非请求失败码', async () => {
+    seedAccount({ token: 'tok-123' })
+    ;(globalThis as any).fetch = vi.fn(() =>
+      Promise.resolve(new Response('请先登录', { status: 401 })),
+    )
+    const { sendCode } = await import('./account')
+    await expect(sendCode('a@example.com', 'change_old')).rejects.toThrow('请先登录')
   })
 })

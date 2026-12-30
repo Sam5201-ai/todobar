@@ -272,6 +272,26 @@ void (async () => {
     return
   }
 
+  // 会议纪要独立桌面窗:label = meeting-minutes(Rust 动态建窗,见 src-tauri/src/meeting_minutes.rs)。
+  // - 必须打 data-runtime='tauri',复用 index.css 透明背景规则(否则白底)。
+  // - 跳过 hydrateIdentity:纪要窗只读本地录音/待办缓存,待办写入由主窗经事件桥代理。
+  if (label === 'meeting-minutes') {
+    document.documentElement.dataset.runtime = 'tauri'
+    // 纪要编辑态复用 AddTaskSheet / SheetDatePicker 等主窗弹窗样式。
+    await import('./App.css')
+    const { default: MeetingMinutesWindow } = await import('./MeetingMinutesWindow')
+    createRoot(document.getElementById('root')!).render(
+      <I18nProvider>
+        <StrictMode>
+          <ErrorBoundary label="会议纪要窗口">
+            <MeetingMinutesWindow />
+          </ErrorBoundary>
+        </StrictMode>
+      </I18nProvider>,
+    )
+    return
+  }
+
   // 归档截图预览覆盖窗:label = archive-preview(Rust 按绳窗同款参数动态建窗,
   // 见 src-tauri/src/lib.rs archive_preview_show)。透明整屏遮罩 + 居中大图,
   // 视觉与晾衣绳预览完全一致;主窗零改动 ⇒ 工具窗完全静止。

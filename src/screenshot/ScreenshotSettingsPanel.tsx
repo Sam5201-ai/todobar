@@ -11,58 +11,53 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getSettings, setSettings, onSettingsChanged } from './store';
 import type { ScreenshotSettings } from './types';
-import { RESERVED_SHORTCUTS } from './types';
 import { ocrStatus, type OcrStatus } from './ocr/ocrClient';
 import './screenshot.css';
 import { applyShortcuts } from './shortcuts';
 import { ShortcutField } from '../ShortcutField';
 import { useAccount } from '../membership';
 import { VipBadge } from '../VipBadge';
-import { t, useI18n } from '../i18n';
-
-// 与系统托盘冲突的快捷键(CommandOrControl+Shift+T / +Alt+T 已被窗口开关键占用)。
-const EXTRA_RESERVED = ['CommandOrControl+Shift+T', 'CommandOrControl+Shift+Alt+T'];
+import { useI18n } from '../i18n';
+import type { SidebarSettings } from '../sidebarSettings';
+import {
+  checkGlobalShortcutConflict,
+  collectShortcutOwners,
+  type ShortcutOwner,
+} from '../shortcutGuard';
 
 type ShortcutKey = 'shotShortcut' | 'pinShortcut' | 'exitShortcut';
+const SHORTCUT_LABELS: Record<ShortcutKey, string> = {
+  shotShortcut: '截图快捷键',
+  pinShortcut: '贴图快捷键',
+  exitShortcut: '退出快捷键',
+};
+/** 字段名 → 全局查重表的 owner 名（排除自身必须传 owner，否则永远与自身判重）。 */
+const SHORTCUT_OWNERS: Record<ShortcutKey, ShortcutOwner> = {
+  shotShortcut: 'shot',
+  pinShortcut: 'pin',
+  exitShortcut: 'exit',
+};
 
-function normalize(s: string): string {
-  return s.replace(/\s+/g, '').toLowerCase();
-}
-
+/** 与待办设置页 / 桌面文件整理弹窗共用同一套全局冲突规则（空值合法）。 */
 function conflictFor(
-  settings: ScreenshotSettings,
+  draft: string,
   key: ShortcutKey,
+  sidebar: SidebarSettings,
 ): string | null {
-  const value = settings[key];
-  if (!value.trim()) return t('shot.errEmptyHotkey');
-  const reserved = [...RESERVED_SHORTCUTS, ...EXTRA_RESERVED];
-  if (reserved.some((r) => normalize(r) === normalize(value))) {
-    return t('shot.errHotkeyReserved');
-  }
-  const others = (['shotShortcut', 'pinShortcut', 'exitShortcut'] as ShortcutKey[]).filter(
-    (k) => k !== key,
+  return checkGlobalShortcutConflict(
+    draft,
+    collectShortcutOwners(sidebar, { ...getSettings(), [key]: draft }),
+    SHORTCUT_OWNERS[key],
   );
-  for (const o of others) {
-    if (normalize(settings[o]) === normalize(value)) {
-      return t('shot.errHotkeyDup');
-    }
-  }
-  // 基本格式校验:必须含一个非修饰键主键
-  const main = value.split('+').pop()?.trim() ?? '';
-  if (
-    !main ||
-    ['control', 'ctrl', 'commandorcontrol', 'command', 'cmd', 'alt', 'shift', 'super', 'meta']
-      .includes(main.toLowerCase())
-  ) {
-    return t('shot.errHotkeyNoMain');
-  }
-  return null;
 }
 
 export default function ScreenshotSettingsPanel({
+  settings: sidebarSettings,
   onToast,
   onLocked,
 }: {
+  /** 待办设置页当前值，用于跨分组全局快捷键查重。 */
+  settings: SidebarSettings;
   /** 保存结果提示:复用设置页顶部 toast(样式 / 位置 / 自动关闭一致)。 */
   onToast?: (kind: 'ok' | 'err', text: string) => void;
   /** 会员专属:非会员试图启用时回调(弹会员提示)。 */
@@ -114,7 +109,7 @@ export default function ScreenshotSettingsPanel({
     };
   }, []);
 
-  /** 写入并即时生效(开关与快捷键保存共用);结果用 toast 反馈。 */
+  /** 启用开关：写入并即时生效；结果用 toast 反馈。 */
   const patch = useCallback(
     async (p: Partial<ScreenshotSettings>) => {
       const next = { ...getSettings(), ...p };
@@ -126,6 +121,25 @@ export default function ScreenshotSettingsPanel({
       } else {
         onToast?.('err', r.error ?? tUi('shot.errHotkeyRegister'));
       }
+    },
+    [onToast, tUi],
+  );
+
+  /** 快捷键保存：先注册成功再落盘（与待办设置页 / 桌面文件整理一致）；空值即注销。 */
+  const commitShortcut = useCallback(
+    async (key: ShortcutKey, v: string) => {
+      const prev = getSettings();
+      const next = { ...prev, [key]: v };
+      const r = await applyShortcuts(next);
+      if (!r.ok) {
+        const msg = String(r.error ?? '').replace(/^Error:\s*/, '');
+        onToast?.('err', `该快捷键不可用（可能已被系统或其他程序占用），请更换：${msg}`);
+        setSettingsState(prev);
+        return;
+      }
+      setSettingsState(next);
+      setSettings(next);
+      onToast?.('ok', v ? `${SHORTCUT_LABELS[key]}已更新` : `${SHORTCUT_LABELS[key]}已清空`);
     },
     [onToast],
   );
@@ -161,22 +175,25 @@ export default function ScreenshotSettingsPanel({
           <ShortcutField
             label={tUi('shot.hotkeyCapture')}
             value={settings.shotShortcut}
-            conflictFor={(draft) => conflictFor({ ...settings, shotShortcut: draft }, 'shotShortcut')}
-            onCommit={(v) => patch({ shotShortcut: v })}
+            allowEmpty
+            conflictFor={(draft) => conflictFor(draft, 'shotShortcut', sidebarSettings)}
+            onCommit={(v) => commitShortcut('shotShortcut', v)}
             onToast={onToast}
           />
           <ShortcutField
             label={tUi('shot.hotkeyPin')}
             value={settings.pinShortcut}
-            conflictFor={(draft) => conflictFor({ ...settings, pinShortcut: draft }, 'pinShortcut')}
-            onCommit={(v) => patch({ pinShortcut: v })}
+            allowEmpty
+            conflictFor={(draft) => conflictFor(draft, 'pinShortcut', sidebarSettings)}
+            onCommit={(v) => commitShortcut('pinShortcut', v)}
             onToast={onToast}
           />
           <ShortcutField
             label={tUi('shot.hotkeyExit')}
             value={settings.exitShortcut}
-            conflictFor={(draft) => conflictFor({ ...settings, exitShortcut: draft }, 'exitShortcut')}
-            onCommit={(v) => patch({ exitShortcut: v })}
+            allowEmpty
+            conflictFor={(draft) => conflictFor(draft, 'exitShortcut', sidebarSettings)}
+            onCommit={(v) => commitShortcut('exitShortcut', v)}
             onToast={onToast}
           />
           <p className="settings-hint">

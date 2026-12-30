@@ -1,0 +1,143 @@
+/* 会议纪要独立桌面窗：共享主窗弹窗变量，保证透明 WebView 内不露底。
+ * ⚠️ 日期面板 SheetDatePicker 会 portal 到 document.body（脱离 .mmw-root），
+ *    所以 --sidebar-solid-bg / --sidebar-border 等必须定义在 :root 上，
+ *    否则弹层背景/边框变量无效 → 日期面板透明、底层文字透出看不清。 */
+:root {
+  --sidebar-bg: #ffffff;
+  --sidebar-solid-bg: #ffffff;
+  --sidebar-border: #dfe2e8;
+  --control-bg: #f3f4f4;
+  --task-bg: #ffffff;
+  --task-border: #dfe2e8;
+  --card: #ffffff;
+  --subtle: #f5f6f8;
+  --line: #dfe2e8;
+  --ink: #24272e;
+  --ink-2: #4a4f5a;
+  --ink-3: #9aa0aa;
+  --accent: #3d7cf5;
+  --accent-strong: #245fd4;
+  --muted: #8a909d;
+}
+
+.mmw-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  background: transparent;
+  color: var(--ink);
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+/* 顶部可拖动区域：显示抓取光标，明确提示可拖动；按钮保留自身光标 */
+.mmw-root .mmd-head,
+.mmw-root .mm-sheet > .sheet-title {
+  cursor: grab;
+  user-select: none;
+}
+
+.mmw-root .mmd-head-actions,
+.mmw-root .mmd-head-actions button,
+.mmw-root .mm-sheet > .sheet-title button {
+  cursor: auto;
+}
+
+.mmw-root .mmd-head-actions button,
+.mmw-root .mm-sheet > .sheet-title button {
+  cursor: pointer;
+}
+
+.mmw-root .mmd-head-actions button:disabled {
+  cursor: default;
+}
+
+.mmw-root.is-dragging,
+.mmw-root.is-dragging .mmd-head,
+.mmw-root.is-dragging .mm-sheet > .sheet-title {
+  cursor: grabbing;
+}
+
+.mmw-empty {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 28px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  text-align: center;
+}
+
+.mmw-empty-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.mmw-empty-body {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.6;
+}
+
+.mmw-empty button {
+  margin-top: 6px;
+  height: 28px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* 右下角拉伸视觉提示：悬停窗口才显现，pointer-events:none 不拦截系统原生边缘命中。
+ * 与贴图右下角手柄一致，仅作可发现性提示，实际拉伸由原生 resizable(true) 完成。 */
+.mmw-resize-grip {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  z-index: 20;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  background: linear-gradient(
+    135deg,
+    transparent 0%,
+    transparent 52%,
+    rgba(61, 124, 245, 0.55) 52%,
+    rgba(61, 124, 245, 0.55) 100%
+  );
+  border-bottom-right-radius: 8px;
+}
+
+.mmw-root:hover .mmw-resize-grip {
+  opacity: 1;
+}
+
+.mmw-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 30;
+  max-width: calc(100% - 32px);
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(32, 36, 44, 0.92);
+  color: #fff;
+  font-size: 11.5px;
+  line-height: 1.4;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

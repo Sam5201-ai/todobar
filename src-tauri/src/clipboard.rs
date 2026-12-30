@@ -18,14 +18,13 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 /// 剪贴板浮窗 label。
 const WINDOW_LABEL: &str = "clipboard";
@@ -895,22 +894,35 @@ pub fn register_clipboard_shortcut(
     state: tauri::State<'_, ClipboardState>,
     shortcut: String,
 ) -> Result<(), String> {
-    let gs = app.global_shortcut();
+    let sc = shortcut.trim().to_string();
+    if let Some(reason) = crate::shortcut_guard::disallowed_global_shortcut(&sc) {
+        return Err(format!("剪贴板快捷键 “{sc}” 不可用：{reason}"));
+    }
+    let registry = app.state::<crate::shortcut_registry::GlobalShortcutRegistry>();
     let prev = state.shortcut.lock().unwrap().clone();
     if !prev.trim().is_empty() {
-        let _ = gs.unregister(prev.as_str());
+        registry.unbind(&app, prev.as_str());
     }
-    let sc = shortcut.trim().to_string();
     if sc.is_empty() {
         *state.shortcut.lock().unwrap() = String::new();
         return Ok(());
     }
-    gs.on_shortcut(sc.as_str(), move |app, _sc, event| {
-        if event.state() == ShortcutState::Pressed {
-            open_clipboard_window(app.clone());
+    let bind = |sc: &str| {
+        registry.bind(
+            &app,
+            sc,
+            Arc::new(move |app| {
+                open_clipboard_window(app.clone());
+            }),
+        )
+    };
+    if let Err(e) = bind(&sc) {
+        if !prev.trim().is_empty() {
+            let _ = bind(&prev);
+            crate::append_app_log(&format!("[clipboard] 快捷键注册失败，已回滚旧键: {prev}"));
         }
-    })
-    .map_err(|e| format!("剪贴板快捷键 “{sc}” 注册失败: {e}"))?;
+        return Err(e);
+    }
     crate::append_app_log(&format!("[clipboard] 快捷键已注册: {sc}"));
     *state.shortcut.lock().unwrap() = sc;
     Ok(())

@@ -17,10 +17,13 @@ import {
   ChevronRight,
   Circle,
   Ellipsis,
+  FolderOpen,
   Gift,
   GraduationCap,
   Heart,
   House,
+  LayoutGrid,
+  List,
   ListTodo,
   History,
   MessageCircle,
@@ -81,6 +84,12 @@ import {
 import { useNotesBridge } from './notes/useNotesBridge'
 import { applyClipboardShortcut, clipboardOpenWindow, clipboardSetActive } from './clipboard'
 import { getSettings as getScreenshotSettings } from './screenshot/store'
+import {
+  checkGlobalShortcutConflict,
+  collectShortcutOwners,
+  EMPTY_SCREENSHOT_SHORTCUTS,
+  type ShortcutOwner,
+} from './shortcutGuard'
 import { startCapture } from './screenshot/bridge'
 import { createNoteWithWindow, failText } from './notes/manager'
 import {
@@ -109,6 +118,19 @@ import {
 import type { FeedbackItem } from './account'
 import ChatPanel from './ChatPanel'
 import { chatUnread, getReplyNoticeCursor, setReplyNoticeCursor } from './chat'
+import FileDeskView from './fileDesk/FileDeskView'
+import {
+  applyFileDeskOpenShortcut,
+  applyFileDeskSweepShortcut,
+  deskSetEnabled,
+  FILE_DESK_OPEN_TRIGGER,
+  FILE_DESK_SWEEP_TRIGGER,
+  getFileDeskViewMode,
+  isDragOutActive,
+  setFileDeskViewMode,
+  subscribeFileDeskViewMode,
+  type FileDeskViewMode,
+} from './fileDesk/bridge'
 
 // 客服回复提醒 ↔ 设置页客服弹窗 之间的模块级通信(二者是不同组件、弹窗状态在设置页内):
 // - 主窗 App 检测到新回复时显示 reply-notice,点「查看」派发 OPEN 事件;
@@ -184,6 +206,8 @@ import { open } from '@tauri-apps/plugin-dialog'
 import { invoke } from '@tauri-apps/api/core'
 import { SalaryView, STORE_KEY as SALARY_STORE_KEY } from './SalaryView'
 import { RecorderView } from './RecorderView'
+import { AddTaskSheet, useSheetClose, type DraftNode, type DueRange } from './AddTaskSheet'
+import { SheetDatePicker } from './SheetDatePicker'
 import { ClotheslineSettingsPage } from './clothesline/ClotheslineSettingsPage'
 import {
   clGetSettings,
@@ -194,6 +218,17 @@ import {
   CL_ARCHIVE_LANDED,
   CL_RECORDER_CMD,
   CL_RECORDER_STATE,
+  CL_RECORDER_MINUTES_TITLE,
+  CL_MINUTES_TASKS_REQUEST,
+  CL_MINUTES_TASK_ACTION,
+  CL_MINUTES_TASKS_SYNC,
+  CL_MINUTES_LIVE_DRAFT,
+  CL_MINUTES_STATE_REQUEST,
+  drainTaskActions,
+  readTasksMirror,
+  writeTasksMirror,
+  writeTaskActionResult,
+  type ClMinutesTaskAction,
   type ClRecorderCmd,
   type ClRecorderState,
 } from './clothesline/bridge'
@@ -207,6 +242,11 @@ import {
   stopRecording,
   cancelRecording,
   getRecorderSnapshot,
+  getLiveMinutes,
+  setLiveMinutes,
+  type MeetingMinutesDraft,
+  writeLiveBridge,
+  patchLiveBridge,
   subscribeRecorder,
 } from './recorder'
 import { loadDiskPref, saveDiskPref } from './prefs'
@@ -1147,6 +1187,7 @@ function App() {
   const [huangliOpen, setHuangliOpen] = useState(false)
   const toggleHuangli = () => {
     setClotheslineOpen(false)
+    setFileDeskOpen(false)
     setHuangliOpen((c) => {
       if (!c) trackPage('huangli')
       return !c
@@ -1157,6 +1198,7 @@ function App() {
   const [calculatorOpen, setCalculatorOpen] = useState(false)
   const toggleCalculator = () => {
     setClotheslineOpen(false)
+    setFileDeskOpen(false)
     setCalculatorOpen((c) => {
       if (!c) trackPage('calculator')
       return !c
@@ -1167,6 +1209,7 @@ function App() {
   const [salaryOpen, setSalaryOpen] = useState(false)
   const toggleSalary = () => {
     setClotheslineOpen(false)
+    setFileDeskOpen(false)
     setSalaryOpen((c) => {
       if (!c) trackPage('salary')
       return !c
@@ -1178,6 +1221,7 @@ function App() {
   const [recorderOpen, setRecorderOpen] = useState(false)
   const toggleRecorder = () => {
     setClotheslineOpen(false)
+    setFileDeskOpen(false)
     // 录音为会员专属,但闸门设在页内的「开始录音」按钮(RecorderView.handleStart):
     // 非会员仍可进页查看 / 回放 / 管理已有录音,点录音时才提示开通。
     setRecorderOpen((c) => {
@@ -1186,7 +1230,6 @@ function App() {
     })
   }
   const recorderActive = useRecorderActive()
-
   // 晾衣绳配置页(0.4.65:仿设置页的独立页面)。非会员可用(拉新记忆点),无闸门。
   const [clotheslineOpen, setClotheslineOpen] = useState(false)
   const toggleClothesline = () => {
@@ -1198,6 +1241,7 @@ function App() {
         setCalculatorOpen(false)
         setSalaryOpen(false)
         setRecorderOpen(false)
+        setFileDeskOpen(false)
         trackPage('clothesline')
       }
       return !c
@@ -1221,12 +1265,41 @@ function App() {
     setSalaryOpen(false)
     setRecorderOpen(false)
     setClotheslineOpen(false)
+    setFileDeskOpen(false)
     setArchiveOpen(true)
     archiveOpenRef.current = true
     setArchiveLanded(0) // 进入归档页即视为已读：角标清零
     setIsOpen(true) // 主窗若收起则展开
     trackPage('archive')
   }
+  // 桌面文件整理：主窗内二级页（PageShell），与其余独立页面互斥；
+  // 由贴边把手组上方的新把手点击打开，同时展开主窗。
+  const [fileDeskOpen, setFileDeskOpen] = useState(false)
+  const [fileDeskSettingsOpen, setFileDeskSettingsOpen] = useState(false)
+  const [fileDeskSweepToken, setFileDeskSweepToken] = useState(0)
+  const [fileDeskViewMode, setFileDeskViewModeState] = useState<FileDeskViewMode>(getFileDeskViewMode)
+  useEffect(
+    () => subscribeFileDeskViewMode(() => setFileDeskViewModeState(getFileDeskViewMode())),
+    [],
+  )
+  const openFileDeskPage = () => {
+    setIsSettingsOpen(false)
+    setHuangliOpen(false)
+    setCalculatorOpen(false)
+    setSalaryOpen(false)
+    setRecorderOpen(false)
+    setClotheslineOpen(false)
+    setArchiveOpen(false)
+    archiveOpenRef.current = false
+    setFileDeskOpen(true)
+    setIsOpen(true)
+    trackPage('file-desk')
+  }
+  // 主设置页总开关同步到 Rust watcher；关闭时立即停接管。
+  useEffect(() => {
+    if (!isNative) return
+    void deskSetEnabled(settings.showFileDeskHandle).catch(() => undefined)
+  }, [isNative, settings.showFileDeskHandle])
   // ★2026-11-18 归档：全局快捷键（默认 Alt+A）→ 唤起主窗并打开归档页。
   // 非会员功能不设闸门；注册失败静默记录（与便利签快捷键同策略，不反复打扰）。
   useEffect(() => {
@@ -1237,6 +1310,35 @@ function App() {
   useEffect(() => {
     // 触发监听只挂一次；openArchivePage 闭包里全是稳定 setState,首次快照即可用。
     void initArchiveShortcutTrigger(() => openArchivePage())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // 桌面文件整理的两项全局快捷键：打开整理页 / 收纳当前桌面（手动模式）。
+  useEffect(() => {
+    void applyFileDeskOpenShortcut(settings.fileDeskOpenShortcut).catch((e) =>
+      console.warn('[file-desk] 打开整理页快捷键注册失败:', e),
+    )
+  }, [settings.fileDeskOpenShortcut])
+  useEffect(() => {
+    void applyFileDeskSweepShortcut(settings.fileDeskSweepShortcut).catch((e) =>
+      console.warn('[file-desk] 收纳当前桌面快捷键注册失败:', e),
+    )
+  }, [settings.fileDeskSweepShortcut])
+  useEffect(() => {
+    let cancelled = false
+    let u1: (() => void) | null = null
+    let u2: (() => void) | null = null
+    void listen(FILE_DESK_OPEN_TRIGGER, () => { if (!cancelled) openFileDeskPage() })
+      .then((fn) => { if (cancelled) fn(); else u1 = fn })
+    void listen(FILE_DESK_SWEEP_TRIGGER, () => {
+      if (cancelled) return
+      openFileDeskPage()
+      setFileDeskSweepToken((n) => n + 1)
+    }).then((fn) => { if (cancelled) fn(); else u2 = fn })
+    return () => {
+      cancelled = true
+      if (u1) u1()
+      if (u2) u2()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   // ★2026-11-22 全局速记（随手记）：会员专属，默认 Ctrl+Shift+Y。
@@ -1389,6 +1491,15 @@ function App() {
         done: null,
         ...extra,
       }
+      // 单向只读镜像：会议纪要独立窗与主窗分属不同 WebView 上下文，
+      // 无法共享 recorder.ts 单例，经此桥读取实时录音状态与当前草稿。
+      writeLiveBridge({
+        status: s.status,
+        startedAtIso: s.startedAtIso,
+        title: recTitle,
+        cardId: recCardId,
+        minutes: getLiveMinutes(),
+      })
       void emit(CL_RECORDER_STATE, payload).catch(() => undefined)
     }
     const failStart = (error: string) => {
@@ -1432,7 +1543,7 @@ function App() {
             return
           }
           case 'save': {
-            const res = await stopRecording('manual', { title: cmd.title })
+            const res = await stopRecording('manual', { title: cmd.title, cardId: recCardId ?? undefined })
             emitState(
               res
                 ? { status: 'idle', done: 'saved', error: null }
@@ -1440,6 +1551,13 @@ function App() {
             )
             recCardId = null
             recTitle = null
+            return
+          }
+          case 'rename': {
+            // 绳卡改名同步会议标题，保证与音频文件名恒等。
+            recTitle = cmd.title
+            setLiveMinutes({ title: cmd.title })
+            emitState()
             return
           }
           case 'abort':
@@ -1456,6 +1574,35 @@ function App() {
         else unCmd = fn
       })
       .catch(() => undefined)
+    // 会议纪要独立窗在录音中编辑草稿：代理写主窗单例，再同步只读镜像与绳卡标题。
+    let unDraft: (() => void) | undefined
+    void listen<Partial<MeetingMinutesDraft>>(CL_MINUTES_LIVE_DRAFT, (e) => {
+      const patch = e.payload
+      if (!patch || !getLiveMinutes()) return
+      setLiveMinutes(patch)
+      const minutes = getLiveMinutes()
+      patchLiveBridge({ minutes, title: minutes?.title ?? recTitle })
+      if (patch.title !== undefined && patch.title !== recTitle) {
+        recTitle = patch.title
+        emitState()
+        void emit(CL_RECORDER_MINUTES_TITLE, { title: patch.title }).catch(() => undefined)
+      }
+    })
+      .then((fn) => {
+        if (!alive) fn()
+        else unDraft = fn
+      })
+      .catch(() => undefined)
+    // 会议纪要独立窗唤起时主动拉取最新状态，避免只读镜像滞后显示「暂无录音记录」。
+    let unStateRequest: (() => void) | undefined
+    void listen(CL_MINUTES_STATE_REQUEST, () => {
+      if (alive) emitState()
+    })
+      .then((fn) => {
+        if (!alive) fn()
+        else unStateRequest = fn
+      })
+      .catch(() => undefined)
     // 状态广播：录音中由 200ms 计时 tick 驱动（约 5Hz）；空闲且无绳卡关联时不刷屏。
     const unSub = subscribeRecorder(() => {
       if (recCardId !== null || getRecorderSnapshot().status !== 'idle') emitState()
@@ -1464,13 +1611,16 @@ function App() {
       alive = false
       unSub()
       unCmd?.()
+      unDraft?.()
+      unStateRequest?.()
     }
   }, [])
 
   // ---- 首页顶栏快捷入口:动态槽位 + 「⋯ 更多」溢出菜单 -----------------------
   const [moreOpen, setMoreOpen] = useState(false)
-  /** 「管理顶栏入口…」直达设置页并滚动到配置分组,自增 token 触发一次定位。 */
+  /** 「管理顶栏入口…」直达设置页并自动打开配置弹窗:自增 token,由 TopbarToolsSetting 消费后清零。 */
   const [topbarFocus, setTopbarFocus] = useState(0)
+  const consumeTopbarFocus = useCallback(() => setTopbarFocus(0), [])
   const moreMenuRef = useRef<HTMLDivElement | null>(null)
   const moreBtnRef = useRef<HTMLButtonElement | null>(null)
 
@@ -1573,6 +1723,7 @@ function App() {
   const openSettingsPage = () => {
     setMoreOpen(false)
     setClotheslineOpen(false)
+    setFileDeskOpen(false)
     setIsSettingsOpen((c) => {
       if (!c) trackPage('settings')
       return !c
@@ -1865,22 +2016,29 @@ function App() {
     const availableWidth = Math.max(280, viewportWidth - settings.tabWidth - 8)
     return Math.min(settings.panelWidth, availableWidth)
   }, [dockGeom, isNative, settings.panelWidth, settings.tabWidth, viewportWidth])
+  // 双把手组：新把手(34px) + 8px 间距 + 原把手(handleHeight)，共享同一 handleY。
+  // 关闭总开关时 groupH 严格回退原 handleHeight，命中区与 SVG 完全不变。
+  const fileDeskHandleH = 34
+  const fileDeskGroupGap = 8
+  const handleGroupH = settings.showFileDeskHandle
+    ? settings.handleHeight + fileDeskGroupGap + fileDeskHandleH
+    : settings.handleHeight
   const nativeHandleCenter = useMemo(() => {
-    const height = Math.max(settings.handleHeight, viewportHeight || 0)
-    const half = settings.handleHeight / 2
-    const travel = Math.max(0, height - settings.handleHeight)
+    const height = Math.max(handleGroupH, viewportHeight || 0)
+    const half = handleGroupH / 2
+    const travel = Math.max(0, height - handleGroupH)
     return Math.min(
       height - half - 8,
       Math.max(half + 8, half + (travel * visibleHandleY) / 100),
     )
-  }, [settings.handleHeight, visibleHandleY, viewportHeight])
+  }, [handleGroupH, visibleHandleY, viewportHeight])
   const dockSurface = useMemo(() => {
     const width = settings.tabWidth + effectivePanelWidth
-    const height = Math.max(settings.handleHeight, viewportHeight || 0)
+    const height = Math.max(handleGroupH, viewportHeight || 0)
     const x = settings.tabWidth
     const handleRadius = Math.max(0, Math.min(14, settings.tabWidth / 2 - 1, settings.handleHeight / 2 - 1))
-    const half = settings.handleHeight / 2
-    const travel = Math.max(0, height - settings.handleHeight)
+    const half = handleGroupH / 2
+    const travel = Math.max(0, height - handleGroupH)
     const center = Math.min(
       height - half - 8,
       Math.max(half + 8, half + (travel * visibleHandleY) / 100),
@@ -1891,6 +2049,37 @@ function App() {
     const bottomDockRadius = Math.max(0, Math.min(16, settings.tabWidth * 0.55, height - bottom))
     const topPanelRadius = Math.max(0, Math.min(settings.panelRadius, top - topDockRadius))
     const bottomPanelRadius = Math.max(0, Math.min(settings.panelRadius, height - bottom - bottomDockRadius))
+    if (!settings.showFileDeskHandle) {
+      return {
+        height,
+        path: [
+          `M ${x + topPanelRadius} 0`,
+          `H ${width}`,
+          `V ${height}`,
+          `H ${x + bottomPanelRadius}`,
+          `Q ${x} ${height} ${x} ${height - bottomPanelRadius}`,
+          `V ${bottom + bottomDockRadius}`,
+          `Q ${x} ${bottom} ${x - bottomDockRadius} ${bottom}`,
+          `H ${handleRadius}`,
+          `Q 0 ${bottom} 0 ${bottom - handleRadius}`,
+          `V ${top + handleRadius}`,
+          `Q 0 ${top} ${handleRadius} ${top}`,
+          `H ${x - topDockRadius}`,
+          `Q ${x} ${top} ${x} ${top - topDockRadius}`,
+          `V ${topPanelRadius}`,
+          `Q ${x} 0 ${x + topPanelRadius} 0`,
+          'Z',
+        ].join(' '),
+        width,
+      }
+    }
+    const fdTop = top
+    const fdBottom = top + fileDeskHandleH
+    const mainTop = bottom - settings.handleHeight
+    const mainBottom = bottom
+    const fdRadius = Math.max(0, Math.min(12, settings.tabWidth / 2 - 1))
+    const fdTopDockRadius = Math.max(0, Math.min(12, settings.tabWidth * 0.45, fdTop))
+    const fdBottomDockRadius = Math.max(0, Math.min(12, settings.tabWidth * 0.45, mainTop - fdBottom))
     return {
       height,
       path: [
@@ -1899,14 +2088,22 @@ function App() {
         `V ${height}`,
         `H ${x + bottomPanelRadius}`,
         `Q ${x} ${height} ${x} ${height - bottomPanelRadius}`,
-        `V ${bottom + bottomDockRadius}`,
-        `Q ${x} ${bottom} ${x - bottomDockRadius} ${bottom}`,
+        `V ${mainBottom + bottomDockRadius}`,
+        `Q ${x} ${mainBottom} ${x - bottomDockRadius} ${mainBottom}`,
         `H ${handleRadius}`,
-        `Q 0 ${bottom} 0 ${bottom - handleRadius}`,
-        `V ${top + handleRadius}`,
-        `Q 0 ${top} ${handleRadius} ${top}`,
+        `Q 0 ${mainBottom} 0 ${mainBottom - handleRadius}`,
+        `V ${mainTop + handleRadius}`,
+        `Q 0 ${mainTop} ${handleRadius} ${mainTop}`,
         `H ${x - topDockRadius}`,
-        `Q ${x} ${top} ${x} ${top - topDockRadius}`,
+        `Q ${x} ${mainTop} ${x} ${mainTop - topDockRadius}`,
+        `V ${fdBottom + fdBottomDockRadius}`,
+        `Q ${x} ${fdBottom} ${x - fdBottomDockRadius} ${fdBottom}`,
+        `H ${fdRadius}`,
+        `Q 0 ${fdBottom} 0 ${fdBottom - fdRadius}`,
+        `V ${fdTop + fdRadius}`,
+        `Q 0 ${fdTop} ${fdRadius} ${fdTop}`,
+        `H ${x - fdTopDockRadius}`,
+        `Q ${x} ${fdTop} ${x} ${fdTop - fdTopDockRadius}`,
         `V ${topPanelRadius}`,
         `Q ${x} 0 ${x + topPanelRadius} 0`,
         'Z',
@@ -1917,6 +2114,8 @@ function App() {
     settings.handleHeight,
     settings.panelRadius,
     settings.tabWidth,
+    settings.showFileDeskHandle,
+    handleGroupH,
     effectivePanelWidth,
     visibleHandleY,
     viewportHeight,
@@ -2488,6 +2687,11 @@ function App() {
     let cancelled = false
     let isChecking = false
     let checkingSince = 0
+    // 展开态下窗口恒为「不穿透」，没有并发写入方；若仍每 48ms 重发一次
+    // setIgnoreCursorEvents(false)，tao 会反复改 GWL_EXSTYLE，触发 WebView2
+    // 透明分层窗合成器 tile 不失效 → 列表筛选/图标停留在旧像素（残影）。
+    // 因此展开态只在进入时写一次 false；收起态保留无条件重发用于竞态自愈。
+    let expandedIgnoreCleared = false
 
     const syncHitTest = async () => {
       const now = performance.now()
@@ -2499,13 +2703,15 @@ function App() {
       try {
         const { cursorPosition, getCurrentWindow } = await import('@tauri-apps/api/window')
         const appWindow = getCurrentWindow()
-        // ⚠️ 0.4.62 丝滑度:展开态 / CSS 过渡期间判定恒为「不穿透」,无需每 48ms
-        // 三次坐标 IPC。此前光标 + 窗口位置 + 窗口尺寸的查询会与动画首帧抢
-        // 主线程,放大卡顿。仍无条件重发一次 false,保证竞态最多 48ms 自愈。
-        if (isOpen || dockAnimatingRef.current) {
-          if (!cancelled) await appWindow.setIgnoreCursorEvents(false)
+        // OLE 原生拖拽期间禁止把窗口设为穿透，结束后由事件清除标志自动恢复。
+        if (isOpen || dockAnimatingRef.current || isDragOutActive()) {
+          if (!cancelled && !expandedIgnoreCleared) {
+            await appWindow.setIgnoreCursorEvents(false)
+            expandedIgnoreCleared = true
+          }
           return
         }
+        expandedIgnoreCleared = false
         const [cursor, position, size] = await Promise.all([
           cursorPosition(),
           appWindow.outerPosition(),
@@ -2529,7 +2735,7 @@ function App() {
               size.width,
               size.height,
               nativeHandleCenter,
-              settings.handleHeight,
+              handleGroupH,
             )
         // ⚠️ 不做「状态变化才发 IPC」的短路:旧实现一旦被误判成穿透(true),
         // 或旧 effect cleanup 的 false 与新 effect 的 true 发生竞态,窗口会被
@@ -2551,29 +2757,83 @@ function App() {
         .then(({ getCurrentWindow }) => getCurrentWindow().setIgnoreCursorEvents(false))
         .catch(() => undefined)
     }
-  }, [dockGeom, isNative, isOpen, nativeHandleCenter, settings.handleHeight])
+  }, [dockGeom, isNative, isOpen, nativeHandleCenter, handleGroupH])
 
   // 悬停自动展开:展开态下光标移出原生窗口 → 延时自动收起;延时期间重新进入则取消。
-  // relatedTarget 为 null 是「光标越过窗口边界」的标志(mouseout 离开 / mouseover 进入),
-  // 面板内部元素间移动 relatedTarget 不为 null,不会误触发。
+  // [0.4.89] 单纯依赖 mouseout.relatedTarget === null 会把「输入时的伪越界」误判为
+  // 移出窗口:弹窗自动聚焦、输入法候选窗、48ms 重发 setIgnoreCursorEvents 重写
+  // EXSTYLE、DOM 局部重绘都可能发出 relatedTarget=null 的 mouseout,却不会再有
+  // 配对的 mouseover 来取消定时器 → 打字时窗口自行折叠。这里加两道防线:
+  //   1. 光标仍在视口内且正在编辑/弹窗打开时,直接忽略该次 mouseout;
+  //   2. 延时到期后用 OS 级光标坐标复核原生窗口矩形,仍在窗内则不收起。
   useEffect(() => {
     if (!settings.hoverAutoExpand) return
     let timer: number | null = null
+    let checking = false
+    let cancelled = false
+
+    const isEditingOrSheetOpen = () => {
+      const el = document.activeElement
+      const editing =
+        el instanceof HTMLElement &&
+        (el.isContentEditable ||
+          el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.tagName === 'SELECT')
+      return editing || Boolean(document.querySelector('.sheet-backdrop'))
+    }
+
+    const insideViewport = (x: number, y: number) =>
+      x > 2 && y > 2 && x < window.innerWidth - 2 && y < window.innerHeight - 2
+
+    /** 原生展开态窗口恒为完整 dockFrame 矩形,用 OS 物理坐标判断是否真的移出。 */
+    const cursorInsideNativeWindow = async (): Promise<boolean | null> => {
+      if (!isNative) return null
+      try {
+        const { cursorPosition, getCurrentWindow } = await import('@tauri-apps/api/window')
+        const appWindow = getCurrentWindow()
+        const [cursor, pos, size] = await Promise.all([
+          cursorPosition(),
+          appWindow.outerPosition(),
+          appWindow.outerSize(),
+        ])
+        if (!pos || !size) return null
+        const slop = 4
+        return (
+          cursor.x >= pos.x - slop &&
+          cursor.x <= pos.x + size.width + slop &&
+          cursor.y >= pos.y - slop &&
+          cursor.y <= pos.y + size.height + slop
+        )
+      } catch {
+        return null
+      }
+    }
+
     const schedule = () => {
       if (timer !== null) return
       timer = window.setTimeout(() => {
         timer = null
-        if (!dragState.current && !dockAnimatingRef.current) {
-          setIsOpen(false)
-          return
-        }
+        if (dragState.current) return
         if (dockAnimatingRef.current) {
           // [0.4.85] 动画/迁移期间既不打断也不丢弃:换边瞬移会让光标落到窗外
           // 触发 mouseout,此刻若直接 setIsOpen(false) 会打断迁移三连写(混合
           // DPI 下残留被缩放的错误矩形 = 「切换贴边后显示不完整」)。跳过本轮,
           // 动画结束后再补一次判定;拖拽中的收起仍按原行为丢弃。
           schedule()
+          return
         }
+        if (checking) return
+        checking = true
+        void (async () => {
+          try {
+            const inside = await cursorInsideNativeWindow()
+            if (cancelled || inside === true) return
+            if (!dragState.current && !dockAnimatingRef.current) setIsOpen(false)
+          } finally {
+            checking = false
+          }
+        })()
       }, HOVER_COLLAPSE_DELAY_MS)
     }
     const cancel = () => {
@@ -2584,6 +2844,8 @@ function App() {
     }
     const onMouseOut = (e: MouseEvent) => {
       if (e.relatedTarget || !isOpen) return
+      // 光标仍在面板内且正在输入/弹窗打开:属于伪越界,不启动收起计时。
+      if (insideViewport(e.clientX, e.clientY) && isEditingOrSheetOpen()) return
       schedule()
     }
     const onMouseOver = (e: MouseEvent) => {
@@ -2593,11 +2855,12 @@ function App() {
     window.addEventListener('mouseout', onMouseOut)
     window.addEventListener('mouseover', onMouseOver)
     return () => {
+      cancelled = true
       window.removeEventListener('mouseout', onMouseOut)
       window.removeEventListener('mouseover', onMouseOver)
       cancel()
     }
-  }, [settings.hoverAutoExpand, isOpen])
+  }, [settings.hoverAutoExpand, isOpen, isNative])
 
   // ---- 主视图操作 ------------------------------------------------------------
 
@@ -2644,6 +2907,7 @@ function App() {
     mainTitle: string,
     subs: { title: string; children: { title: string }[] }[],
     recurrence: Recurrence | null = null,
+    dueRange: DueRange | null = null,
   ) => {
     // 会员闸门①:受限用户单日新建主任务上限(子任务/下级不计入,只数主任务)。
     const quotaMsg = t('quota.dailyLimit', { count: FREE_DAILY_TASK_LIMIT })
@@ -2654,7 +2918,17 @@ function App() {
     // 周/月日期栏「+」指定了目标日期时优先用该日期;否则保持原有默认(日视图=选中日,周/月=今天)。
     const targetKey =
       addSheetDateKey ?? (activeTab === 'day' ? selectedDateKey : todayKey)
-    const dueIso = endOfDayForKey(targetKey)
+    // 处理时间（仅「不重复」时传入）：与会议纪要添加待办同一口径，起止完成日期落 dueDate/dueEndDate。
+    const dueIso =
+      recurrence || !dueRange
+        ? recurrence
+          ? null
+          : endOfDayForKey(targetKey)
+        : new Date(`${dueRange.start}T00:01:00`).toISOString()
+    const endIso =
+      !recurrence && dueRange && dueRange.end > dueRange.start
+        ? new Date(`${dueRange.end}T23:59:00`).toISOString()
+        : null
     const listId = activeTab === 'month' ? 'month' : 'today'
     // 重复事项存为模板(无子任务结构),一次性事项保留子任务层级。
     if (recurrence) {
@@ -2668,6 +2942,7 @@ function App() {
       setToast({ kind: 'err', text: quotaMsg })
       return
     }
+    if (endIso) store.updateTask({ ...main, dueEndDate: endIso })
     // 会员闸门②:受限用户不能添加子任务 / 下级;主任务照常创建,只丢弃层级。
     if (!fullAccess) {
       if (subs.some((s) => s.title.trim())) {
@@ -2684,6 +2959,223 @@ function App() {
       }
     }
   }
+
+  /** 会议纪要 → 会议待办：与待办页同一 store 与会员口径，返回新建主任务 id 供关联。 */
+  const handleRecorderAddTaskTree = (
+    mainTitle: string,
+    subs: DraftNode[],
+    recurrence: Recurrence | null = null,
+    dueRange: DueRange | null = null,
+  ): string | null => {
+    const startIso = recurrence
+      ? null
+      : dueRange
+        ? new Date(`${dueRange.start}T00:01:00`).toISOString()
+        : endOfDayForKey(todayKey)
+    const endIso =
+      !recurrence && dueRange && dueRange.end > dueRange.start
+        ? new Date(`${dueRange.end}T23:59:00`).toISOString()
+        : null
+    const main = store.addTask('today', mainTitle, '', startIso, recurrence)
+    if (!main) {
+      const msg = t('quota.dailyLimit', { count: FREE_DAILY_TASK_LIMIT })
+      setToast({ kind: 'err', text: msg })
+      return null
+    }
+    if (endIso) store.updateTask({ ...main, dueEndDate: endIso })
+    if (subs.some((s) => s.title.trim()) && !fullAccess) {
+      handleLocked(t('feature.addSubtask'))
+      return main.id
+    }
+    for (const sub of subs) {
+      if (!sub.title.trim()) continue
+      const child = store.addChildTask(main, sub.title.trim())
+      if (!child) continue
+      for (const grand of sub.children) {
+        if (grand.title.trim()) store.addChildTask(child, grand.title.trim())
+      }
+    }
+    return main.id
+  }
+
+  /** 会议纪要 → 编辑待办树：标题、子任务、重复规则与起止日期同步到待办页。 */
+  const handleRecorderUpdateTaskTree = (
+    taskId: string,
+    mainTitle: string,
+    subs: DraftNode[],
+    recurrence: Recurrence | null,
+    dueRange: DueRange | null,
+  ): void => {
+    const target = store.tasks.find((x) => x.id === taskId)
+    if (!target || target.id.includes('@')) return
+    const startIso = recurrence
+      ? null
+      : dueRange
+        ? new Date(`${dueRange.start}T00:01:00`).toISOString()
+        : endOfDayForKey(todayKey)
+    const endIso =
+      !recurrence && dueRange && dueRange.end > dueRange.start
+        ? new Date(`${dueRange.end}T23:59:00`).toISOString()
+        : null
+    store.updateTask({
+      ...target,
+      title: mainTitle,
+      dueDate: startIso,
+      dueEndDate: endIso,
+      recurrence,
+    })
+    if (subs.some((s) => s.title.trim()) && !fullAccess) {
+      handleLocked(t('feature.addSubtask'))
+      return
+    }
+    const existing = store.tasks.filter((x) => x.parentId === taskId && !x.deletedAt)
+    const cleanSubs = subs.filter((s) => s.title.trim())
+    cleanSubs.forEach((sub, i) => {
+      const cur = existing[i]
+      if (cur) {
+        if (cur.title !== sub.title.trim()) store.updateTask({ ...cur, title: sub.title.trim() })
+        const existingGrand = store.tasks.filter((x) => x.parentId === cur.id && !x.deletedAt)
+        const cleanGrand = sub.children.filter((g) => g.title.trim())
+        cleanGrand.forEach((g, j) => {
+          const gc = existingGrand[j]
+          if (gc) {
+            if (gc.title !== g.title.trim()) store.updateTask({ ...gc, title: g.title.trim() })
+          } else {
+            store.addChildTask(cur, g.title.trim())
+          }
+        })
+        existingGrand.slice(cleanGrand.length).forEach((g) => store.deleteTask(g.id))
+      } else {
+        const created = store.addChildTask(target, sub.title.trim())
+        if (created) {
+          for (const grand of sub.children) {
+            if (grand.title.trim()) store.addChildTask(created, grand.title.trim())
+          }
+        }
+      }
+    })
+    existing.slice(cleanSubs.length).forEach((x) => store.deleteTask(x.id))
+  }
+
+  // ---- 会议纪要独立窗 ↔ 主窗：待办数据由主窗代理写入 SQLite（单一写方红线） ----
+  const minutesBridgeRef = useRef({
+    tasks: store.tasks,
+    toggle: store.toggleDone,
+    add: handleRecorderAddTaskTree,
+    update: handleRecorderUpdateTaskTree,
+    locked: handleLocked,
+  })
+  // ⚠️ useTaskStore() 每次渲染返回新对象，toggleDone 闭包捕获当次 tasks；
+  //    事件监听 useEffect 仅挂载一次，必须经 ref 读取最新函数，否则恒等于空列表时的旧闭包，
+  //    表现为「独立会议纪要窗勾选待办不生效」。
+  minutesBridgeRef.current = {
+    tasks: store.tasks,
+    toggle: store.toggleDone,
+    add: handleRecorderAddTaskTree,
+    update: handleRecorderUpdateTaskTree,
+    locked: handleLocked,
+  }
+  useEffect(() => {
+    minutesBridgeRef.current = {
+      tasks: store.tasks,
+      toggle: store.toggleDone,
+      add: handleRecorderAddTaskTree,
+      update: handleRecorderUpdateTaskTree,
+      locked: handleLocked,
+    }
+    // SQLite 权威 tasks 每次 reload 后镜像到共享 localStorage，独立窗可无事件兜底消费。
+    writeTasksMirror(store.tasks)
+  }, [store.tasks, store.toggleDone, handleRecorderAddTaskTree, handleRecorderUpdateTaskTree, handleLocked])
+
+  useEffect(() => {
+    if (!isNative) return
+    let alive = true
+    let unReq: (() => void) | undefined
+    let unAction: (() => void) | undefined
+    // 事件与 localStorage 队列双通道可能重复投递同一 action，按 reqId 去重。
+    const processedReqIds = new Set<string>()
+    const sendTasks = (reqId?: string, addedId?: string, delayMs = 0) => {
+      const fire = () => {
+        if (!alive) return
+        const tasks = readTasksMirror() ?? minutesBridgeRef.current.tasks
+        minutesBridgeRef.current.tasks = tasks
+        writeTasksMirror(tasks)
+        if (reqId) writeTaskActionResult({ reqId, tasks, addedId })
+        void emit(CL_MINUTES_TASKS_SYNC, { tasks, reqId, addedId }).catch(() => undefined)
+      }
+      if (delayMs > 0) window.setTimeout(fire, delayMs)
+      else fire()
+    }
+    const handleAction = (a: ClMinutesTaskAction | null | undefined) => {
+      if (!alive || !a?.reqId || processedReqIds.has(a.reqId)) return
+      processedReqIds.add(a.reqId)
+      if (processedReqIds.size > 300) {
+        const oldest = processedReqIds.values().next().value
+        if (oldest) processedReqIds.delete(oldest)
+      }
+      switch (a.action) {
+        case 'toggle': {
+          // 主窗落库是异步的（saveTask → reload），不能等 80ms 再回包旧 store.tasks；
+          // 直接按最新 tasks 计算完成态并立刻回给独立窗，主窗随后由 reload 收敛到同一状态。
+          const prevTasks = readTasksMirror() ?? minutesBridgeRef.current.tasks
+          const nextTasks = prevTasks.map((x) =>
+            x.id === a.taskId ? { ...x, done: !x.done } : x,
+          )
+          minutesBridgeRef.current.tasks = nextTasks
+          minutesBridgeRef.current.toggle(a.taskId)
+          writeTasksMirror(nextTasks)
+          writeTaskActionResult({ reqId: a.reqId, tasks: nextTasks })
+          void emit(CL_MINUTES_TASKS_SYNC, { tasks: nextTasks, reqId: a.reqId }).catch(
+            () => undefined,
+          )
+          return
+        }
+        case 'add': {
+          const id = minutesBridgeRef.current.add(a.mainTitle, a.subs, a.recurrence, a.dueRange)
+          sendTasks(a.reqId, id ?? undefined, 80)
+          return
+        }
+        case 'update':
+          minutesBridgeRef.current.update(
+            a.taskId,
+            a.mainTitle,
+            a.subs,
+            a.recurrence,
+            a.dueRange,
+          )
+          sendTasks(a.reqId, undefined, 80)
+          return
+        case 'locked':
+          minutesBridgeRef.current.locked(a.feature)
+          sendTasks(a.reqId, undefined, 80)
+          return
+      }
+    }
+    void listen(CL_MINUTES_TASKS_REQUEST, () => sendTasks())
+      .then((fn) => {
+        if (!alive) fn()
+        else unReq = fn
+      })
+      .catch(() => undefined)
+    void listen<ClMinutesTaskAction>(CL_MINUTES_TASK_ACTION, (e) => handleAction(e.payload))
+      .then((fn) => {
+        if (!alive) fn()
+        else unAction = fn
+      })
+      .catch(() => undefined)
+    // 兜底通道：Tauri 事件偶发丢失时，独立窗写入的 localStorage action 队列仍会被消费。
+    writeTasksMirror(readTasksMirror() ?? minutesBridgeRef.current.tasks)
+    drainTaskActions(handleAction)
+    const queueTimer = window.setInterval(() => drainTaskActions(handleAction), 250)
+    return () => {
+      alive = false
+      window.clearInterval(queueTimer)
+      unReq?.()
+      unAction?.()
+    }
+    // handler 与 tasks 均经 minutesBridgeRef 实时读取，避免随渲染退订重挂。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isNative])
 
   // ---- OCR 转待办:截图/贴图子窗识别结果 → 今日清单逐行建任务 -----------------
   // 额度/会员校验复用 addTask 内部闸门(不旁路);订阅一次,回调经 ref 取最新
@@ -2868,13 +3360,16 @@ function App() {
     if (Math.abs(deltaY) < DRAG_THRESHOLD && !drag.moved) return
     drag.moved = true
     suppressNextClick.current = true
-    const travel = Math.max(1, drag.height - settings.handleHeight)
+    const travel = Math.max(1, drag.height - handleGroupH)
     const nextHandleY = Math.min(100, Math.max(0, drag.startHandleY + (deltaY / travel) * 100))
     drag.latestHandleY = Math.round(nextHandleY)
     setDragHandleY(nextHandleY)
   }
 
-  const onHandlePointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
+  const onHandlePointerUp = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    toggleOnClick = true,
+  ) => {
     const drag = dragState.current
     const shouldToggle = drag && !drag.moved
     if (drag?.moved && drag.latestHandleY !== null) updateSettings({ handleY: drag.latestHandleY })
@@ -2885,7 +3380,7 @@ function App() {
     } catch {
       // Pointer capture can already be gone.
     }
-    if (shouldToggle) {
+    if (shouldToggle && toggleOnClick) {
       suppressNextClick.current = true
       setIsOpen((c) => !c)
     }
@@ -2923,7 +3418,8 @@ function App() {
     '--panel-width': `${effectivePanelWidth}px`,
     '--tab-width': `${settings.tabWidth}px`,
     '--handle-height': `${settings.handleHeight}px`,
-    '--handle-half': `${settings.handleHeight / 2}px`,
+    '--handle-half': `${handleGroupH / 2}px`,
+    '--fd-offset': settings.showFileDeskHandle ? '21px' : '0px',
     '--handle-y': `${visibleHandleY}%`,
     '--native-handle-y-px': `${nativeHandleCenter}px`,
     '--motion-ms': `${settings.motionMs}ms`,
@@ -2992,6 +3488,27 @@ function App() {
         </svg>
       ) : null}
 
+      {settings.showFileDeskHandle && (
+        <button
+          className={`edge-handle-file-desk ${isOpen ? 'is-open' : ''}`}
+          type="button"
+          title={t('page.fileDesk')}
+          aria-label={t('page.fileDesk')}
+          onPointerDown={onHandlePointerDown}
+          onPointerMove={onHandlePointerMove}
+          onPointerUp={(e) => onHandlePointerUp(e, false)}
+          onPointerCancel={(e) => onHandlePointerUp(e, false)}
+          onClick={() => {
+            if (suppressNextClick.current) { suppressNextClick.current = false; return }
+            openFileDeskPage()
+          }}
+          onMouseEnter={onHandleMouseEnter}
+          onMouseLeave={onHandleMouseLeave}
+        >
+          <FolderOpen size={15} />
+        </button>
+      )}
+
       <button
         className={`edge-handle ${isOpen ? 'is-open' : ''}`}
         type="button"
@@ -3036,6 +3553,7 @@ function App() {
               onSwitchProfile={store.switchAccountProfile}
               onSyncNow={store.triggerSync}
               onOpenRestore={() => setRestoreSheetOpen(true)}
+              onOpenFileDesk={openFileDeskPage}
               onLocked={handleLocked}
               onToast={(kind, text) => setToast({ kind, text })}
               store={store}
@@ -3043,11 +3561,13 @@ function App() {
               updateState={updateState}
               setUpdateState={setUpdateState}
               topbarFocus={topbarFocus}
+              onTopbarFocusConsumed={consumeTopbarFocus}
               dockFallback={dockGeom?.fallback ?? false}
             />
             {caps().screenshot && (
               <ErrorBoundary label="截图与贴图">
                 <ScreenshotSettingsPanel
+                  settings={settings}
                   onToast={(kind, text) => setToast({ kind, text })}
                   onLocked={handleLocked}
                 />
@@ -3070,7 +3590,13 @@ function App() {
         </PageShell>
         <PageShell open={recorderOpen} title={t('page.recorder')} onClose={() => setRecorderOpen(false)}>
           <ErrorBoundary label="录音机">
-            <RecorderView />
+            <RecorderView
+              tasks={store.tasks}
+              onAddTaskTree={handleRecorderAddTaskTree}
+              onUpdateTaskTree={handleRecorderUpdateTaskTree}
+              onToggleTask={store.toggleDone}
+              onLocked={handleLocked}
+            />
           </ErrorBoundary>
         </PageShell>
         {caps().clothesline && (
@@ -3091,11 +3617,51 @@ function App() {
           actions={<span className="arch-total">{archiveCount} {t('common.items')}</span>}
         >
           <ErrorBoundary label="归档">
-            <ArchiveView onCountChange={setArchiveCount} />
+            <ArchiveView
+              onCountChange={setArchiveCount}
+              onToast={(kind, text) => setToast({ kind, text })}
+            />
+          </ErrorBoundary>
+        </PageShell>
+        <PageShell
+          open={fileDeskOpen}
+          title={t('page.fileDesk')}
+          onClose={() => setFileDeskOpen(false)}
+          actions={
+            <>
+              <button
+                type="button"
+                className="fd-head-btn icon"
+                title={fileDeskViewMode === 'grid' ? '切换为列表视图' : '切换为缩略图视图'}
+                aria-label={fileDeskViewMode === 'grid' ? '切换为列表视图' : '切换为缩略图视图'}
+                onClick={() => setFileDeskViewMode(fileDeskViewMode === 'grid' ? 'list' : 'grid')}
+              >
+                {fileDeskViewMode === 'grid' ? <LayoutGrid size={16} /> : <List size={16} />}
+              </button>
+              <button
+                type="button"
+                className={`fd-head-btn icon ${fileDeskSettingsOpen ? 'on' : ''}`}
+                title="文件整理设置"
+                aria-label="文件整理设置"
+                onClick={() => setFileDeskSettingsOpen(true)}
+              >
+                <Settings size={16} />
+              </button>
+            </>
+          }
+        >
+          <ErrorBoundary label="桌面文件整理">
+            <FileDeskView
+              settings={settings}
+              onShortcutCommit={(patch) => updateSettings(patch)}
+              sweepToken={fileDeskSweepToken}
+              settingsOpen={fileDeskSettingsOpen}
+              onSettingsOpenChange={setFileDeskSettingsOpen}
+            />
           </ErrorBoundary>
         </PageShell>
         {/* 待办主视图:页面打开时被覆盖层遮在下方,关闭动画过程中可透视 */}
-        <div className="sidebar-main" aria-hidden={isSettingsOpen || huangliOpen || calculatorOpen || salaryOpen || recorderOpen || clotheslineOpen || archiveOpen}>
+        <div className="sidebar-main" aria-hidden={isSettingsOpen || huangliOpen || calculatorOpen || salaryOpen || recorderOpen || clotheslineOpen || archiveOpen || fileDeskOpen}>
           <header className="sidebar-header">
               <div className="app-lockup">
                 <span className="app-icon">
@@ -3580,6 +4146,12 @@ function App() {
                       ? t('week.thisWeek')
                       : t('month.thisMonth'))
                 }
+                showDueRange
+                dueRangeLabel={t('addSheet.dueRangeLabel')}
+                initialDueRange={{
+                  start: addSheetDateKey ?? (activeTab === 'day' ? selectedDateKey : todayKey),
+                  end: addSheetDateKey ?? (activeTab === 'day' ? selectedDateKey : todayKey),
+                }}
                 onClose={() => {
                   setAddSheetOpen(false)
                   setAddSheetDateKey(null)
@@ -3858,7 +4430,7 @@ function App() {
                   setLoginModalOpen(false)
                   void (async () => {
                     try {
-                      const migrated = (await store.switchAccountProfile(acc.email)) ?? 0
+                      const migrated = (await store.switchAccountProfile(acc.uid ?? acc.email)) ?? 0
                       if (migrated > 0)
                         setToast({ kind: 'ok', text: t('sync.mergedLocal', { count: migrated }) })
                     } catch (e) {
@@ -4043,11 +4615,13 @@ function TopbarToolsSetting({
   panelWidth,
   onChange,
   focusToken,
+  onFocusConsumed,
 }: {
   pref: TopbarToolsPref
   panelWidth: number
   onChange: (patch: Partial<SidebarSettings>) => void
   focusToken: number
+  onFocusConsumed: () => void
 }) {
   const [sheetOpen, setSheetOpen] = useState(false)
   const { t } = useI18n()
@@ -4061,10 +4635,14 @@ function TopbarToolsSetting({
   const offCount = supportedTools.length - supportedEnabled.length
 
   // 「⋯ 更多 → 管理顶栏入口…」:直接打开配置弹窗(不再滚动到平铺分组)。
+  // ★focusToken 是一次性令牌:消费后立即清零。PageShell 延迟挂载本组件,
+  //   若只比对「挂载时基线」,设置页尚未挂载时 token 就已自增,会导致本该打开的弹窗被漏掉;
+  //   若从不清零,下次普通进入设置页又会误弹。故打开后必须通知父级清零。
   useEffect(() => {
     if (!focusToken) return
     setSheetOpen(true)
-  }, [focusToken])
+    onFocusConsumed()
+  }, [focusToken, onFocusConsumed])
 
   return (
     <div className="settings-group" id="topbar-tools-group">
@@ -4370,8 +4948,13 @@ function PageShell({
     >
       <div className="page-panel-header">
         <div className="page-panel-title">
-          <button type="button" aria-label={t('common.back')} onClick={onClose}>
-            <ArrowLeft size={16} />
+          <button
+            type="button"
+            className="page-back-btn"
+            aria-label={t('common.back')}
+            onClick={onClose}
+          >
+            <ArrowLeft size={16} strokeWidth={2.2} />
           </button>
           <strong>{title}</strong>
         </div>
@@ -4678,46 +5261,26 @@ function DataDirSetting({ store }: { store: ReturnType<typeof useTaskStore> }) {
   )
 }
 
-// 打开/关闭窗口快捷键:冲突校验(与截图/贴图快捷键、系统保留、备用 Alt+T 冲突则拦截)。
-const WINDOW_SHORTCUT_RESERVED = [
-  'CommandOrControl+Shift+Escape', // 任务管理器
-  'Control+Alt+Delete',
-  'CommandOrControl+Escape',
-  'Alt+F4',
-  'Alt+Tab',
-  'Control+Alt+Tab',
-  'CommandOrControl+Alt+Delete',
-  // 备用呼出快捷键始终注册,禁止与之重复,否则会双击触发导致「呼出即收起」。
-  'CommandOrControl+Alt+T',
-]
-
-function toggleWindowShortcutConflict(draft: string, current: string): string | null {
-  if (!draft.trim()) return t('shortcut.empty')
-  const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase()
-  // 与自身当前值相同:允许(视为未改)。
-  if (norm(draft) === norm(current)) return null
-  if (WINDOW_SHORTCUT_RESERVED.some((r) => norm(r) === norm(draft))) {
-    return t('shortcut.reserved')
-  }
-  // 与截图 / 贴图快捷键重复。
+/** 设置页全部快捷键的统一冲突校验（与桌面文件整理设置弹窗共用同一套规则）。
+ *  空值合法（不注册快捷键）；静态禁用 → 工具内全部全局快捷键查重 → 主键检查。 */
+function sidebarShortcutConflict(
+  draft: string,
+  settings: SidebarSettings,
+  exclude: ShortcutOwner,
+): string | null {
+  let shot = EMPTY_SCREENSHOT_SHORTCUTS
   try {
-    const shot = getScreenshotSettings()
-    for (const s of [shot.shotShortcut, shot.pinShortcut, shot.exitShortcut]) {
-      if (norm(s) === norm(draft)) return t('shortcut.dupScreenshot')
-    }
+    shot = getScreenshotSettings()
   } catch {
     /* 读取失败忽略 */
   }
-  const main = draft.split('+').pop()?.trim() ?? ''
-  if (
-    !main ||
-    ['control', 'ctrl', 'commandorcontrol', 'command', 'cmd', 'alt', 'shift', 'super', 'meta'].includes(
-      main.toLowerCase(),
-    )
-  ) {
-    return t('shortcut.needMainKey')
-  }
-  return null
+  return checkGlobalShortcutConflict(draft, collectShortcutOwners(settings, shot), exclude)
+}
+
+/** 快捷键注册失败统一提示（与桌面文件整理设置弹窗一致）。 */
+function shortcutRegisterError(raw: string | undefined): string {
+  const msg = String(raw ?? '').replace(/^Error:\s*/, '')
+  return `该快捷键不可用（可能已被系统或其他程序占用），请更换：${msg}`
 }
 
 /** 保存窗口快捷键:先让 Rust 重新注册全局快捷键,成功后再持久化到设置。 */
@@ -4729,38 +5292,10 @@ async function commitToggleWindowShortcut(
   try {
     await invoke('set_toggle_window_shortcut', { shortcut: v })
     onChange({ toggleWindowShortcut: v })
-    onToast?.('ok', t('toast.shortcut.updatedWindow'))
+    onToast?.('ok', v ? t('toast.shortcut.updatedWindow') : '打开 / 关闭窗口快捷键已清空')
   } catch (e) {
-    onToast?.('err', e instanceof Error ? e.message : String(e))
+    onToast?.('err', shortcutRegisterError(e instanceof Error ? e.message : String(e)))
   }
-}
-
-/** 便利签快捷键冲突校验。 */
-function noteShortcutConflict(draft: string, toggleShortcut: string): string | null {
-  if (!draft.trim()) return t('shortcut.empty')
-  const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase()
-  if (WINDOW_SHORTCUT_RESERVED.some((r) => norm(r) === norm(draft))) {
-    return t('shortcut.reserved')
-  }
-  if (norm(draft) === norm(toggleShortcut)) return t('shortcut.dupToggle')
-  try {
-    const shot = getScreenshotSettings()
-    for (const s of [shot.shotShortcut, shot.pinShortcut, shot.exitShortcut]) {
-      if (norm(s) === norm(draft)) return t('shortcut.dupScreenshot')
-    }
-  } catch {
-    /* 读取失败忽略 */
-  }
-  const main = draft.split('+').pop()?.trim() ?? ''
-  if (
-    !main ||
-    ['control', 'ctrl', 'commandorcontrol', 'command', 'cmd', 'alt', 'shift', 'super', 'meta'].includes(
-      main.toLowerCase(),
-    )
-  ) {
-    return t('shortcut.needMainKey')
-  }
-  return null
 }
 
 /**
@@ -4775,44 +5310,11 @@ async function commitNoteShortcut(
 ) {
   const r = await applyNoteShortcut(v)
   if (!r.ok) {
-    onToast?.('err', r.error || t('toast.shortcut.noteFail'))
+    onToast?.('err', shortcutRegisterError(r.error || t('toast.shortcut.noteFail')))
     return
   }
   onChange({ noteShortcut: v })
-  onToast?.('ok', t('toast.shortcut.noteUpdated'))
-}
-
-/** 剪贴板浮窗快捷键冲突校验(与打开窗口、便利签、截图/贴图、系统保留冲突则拦截)。 */
-function clipboardShortcutConflict(
-  draft: string,
-  toggleShortcut: string,
-  noteShortcut: string,
-): string | null {
-  if (!draft.trim()) return t('shortcut.empty')
-  const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase()
-  if (WINDOW_SHORTCUT_RESERVED.some((r) => norm(r) === norm(draft))) {
-    return t('shortcut.reserved')
-  }
-  if (norm(draft) === norm(toggleShortcut)) return t('shortcut.dupToggle')
-  if (norm(draft) === norm(noteShortcut)) return t('shortcut.dupNote')
-  try {
-    const shot = getScreenshotSettings()
-    for (const s of [shot.shotShortcut, shot.pinShortcut, shot.exitShortcut]) {
-      if (norm(s) === norm(draft)) return t('shortcut.dupScreenshot')
-    }
-  } catch {
-    /* 读取失败忽略 */
-  }
-  const main = draft.split('+').pop()?.trim() ?? ''
-  if (
-    !main ||
-    ['control', 'ctrl', 'commandorcontrol', 'command', 'cmd', 'alt', 'shift', 'super', 'meta'].includes(
-      main.toLowerCase(),
-    )
-  ) {
-    return t('shortcut.needMainKey')
-  }
-  return null
+  onToast?.('ok', v ? t('toast.shortcut.noteUpdated') : '新建便利签快捷键已清空')
 }
 
 /**
@@ -4825,46 +5327,11 @@ async function commitClipboardShortcut(
 ) {
   const r = await applyClipboardShortcut(v)
   if (!r.ok) {
-    onToast?.('err', r.error || t('toast.shortcut.clipboardFail'))
+    onToast?.('err', shortcutRegisterError(r.error || t('toast.shortcut.clipboardFail')))
     return
   }
   onChange({ clipboardShortcut: v })
-  onToast?.('ok', t('toast.shortcut.clipboardUpdated'))
-}
-
-/** 归档快捷键冲突校验（与打开窗口 / 新建便利签 / 剪贴板 / 截图贴图 / 系统保留冲突则拦截）。 */
-function archiveShortcutConflict(
-  draft: string,
-  toggleShortcut: string,
-  noteShortcut: string,
-  clipboardShortcut: string,
-): string | null {
-  if (!draft.trim()) return t('shortcut.empty')
-  const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase()
-  if (WINDOW_SHORTCUT_RESERVED.some((r) => norm(r) === norm(draft))) {
-    return t('shortcut.reserved')
-  }
-  if (norm(draft) === norm(toggleShortcut)) return t('shortcut.dupToggle')
-  if (norm(draft) === norm(noteShortcut)) return t('shortcut.dupNote')
-  if (norm(draft) === norm(clipboardShortcut)) return t('shortcut.dupClipboard')
-  try {
-    const shot = getScreenshotSettings()
-    for (const s of [shot.shotShortcut, shot.pinShortcut, shot.exitShortcut]) {
-      if (norm(s) === norm(draft)) return t('shortcut.dupScreenshot')
-    }
-  } catch {
-    /* 读取失败忽略 */
-  }
-  const main = draft.split('+').pop()?.trim() ?? ''
-  if (
-    !main ||
-    ['control', 'ctrl', 'commandorcontrol', 'command', 'cmd', 'alt', 'shift', 'super', 'meta'].includes(
-      main.toLowerCase(),
-    )
-  ) {
-    return t('shortcut.needMainKey')
-  }
-  return null
+  onToast?.('ok', v ? t('toast.shortcut.clipboardUpdated') : '打开剪贴板快捷键已清空')
 }
 
 /**
@@ -4877,48 +5344,11 @@ async function commitArchiveShortcut(
 ) {
   const r = await applyArchiveShortcut(v)
   if (!r.ok) {
-    onToast?.('err', r.error || t('toast.shortcut.archiveFail'))
+    onToast?.('err', shortcutRegisterError(r.error || t('toast.shortcut.archiveFail')))
     return
   }
   onChange({ archiveShortcut: v })
-  onToast?.('ok', t('toast.shortcut.archiveUpdated'))
-}
-
-/** 全局速记（随手记）快捷键冲突校验（与其余全局键 / 截图贴图 / 系统保留冲突则拦截）。 */
-function quickNoteShortcutConflict(
-  draft: string,
-  toggleShortcut: string,
-  noteShortcut: string,
-  clipboardShortcut: string,
-  archiveShortcut: string,
-): string | null {
-  if (!draft.trim()) return t('shortcut.empty')
-  const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase()
-  if (WINDOW_SHORTCUT_RESERVED.some((r) => norm(r) === norm(draft))) {
-    return t('shortcut.reserved')
-  }
-  if (norm(draft) === norm(toggleShortcut)) return t('shortcut.dupToggle')
-  if (norm(draft) === norm(noteShortcut)) return t('shortcut.dupNote')
-  if (norm(draft) === norm(clipboardShortcut)) return t('shortcut.dupClipboard')
-  if (norm(draft) === norm(archiveShortcut)) return t('shortcut.dupArchive')
-  try {
-    const shot = getScreenshotSettings()
-    for (const s of [shot.shotShortcut, shot.pinShortcut, shot.exitShortcut]) {
-      if (norm(s) === norm(draft)) return t('shortcut.dupScreenshot')
-    }
-  } catch {
-    /* 读取失败忽略 */
-  }
-  const main = draft.split('+').pop()?.trim() ?? ''
-  if (
-    !main ||
-    ['control', 'ctrl', 'commandorcontrol', 'command', 'cmd', 'alt', 'shift', 'super', 'meta'].includes(
-      main.toLowerCase(),
-    )
-  ) {
-    return t('shortcut.needMainKey')
-  }
-  return null
+  onToast?.('ok', v ? t('toast.shortcut.archiveUpdated') : '打开归档快捷键已清空')
 }
 
 /** 保存全局速记快捷键：**先注册成功、再写进设置**（与其余快捷键同顺序）。 */
@@ -4929,11 +5359,11 @@ async function commitQuickNoteShortcut(
 ) {
   const r = await applyQuickNoteShortcut(v)
   if (!r.ok) {
-    onToast?.('err', r.error || t('toast.shortcut.quickNoteFail'))
+    onToast?.('err', shortcutRegisterError(r.error || t('toast.shortcut.quickNoteFail')))
     return
   }
   onChange({ quickNoteShortcut: v })
-  onToast?.('ok', t('toast.shortcut.quickNoteUpdated'))
+  onToast?.('ok', v ? t('toast.shortcut.quickNoteUpdated') : '新建随手记快捷键已清空')
 }
 
 /** 同步间隔选项的显示文案(值 → 词条 key;label 存库的是纯数值)。 */
@@ -4959,13 +5389,16 @@ function SidebarSettingsPanel({
   updateState,
   setUpdateState,
   topbarFocus,
+  onTopbarFocusConsumed,
   dockFallback,
+  onOpenFileDesk,
 }: {
   appVersion: string
   updateState: UpdateState
   setUpdateState: Dispatch<SetStateAction<UpdateState>>
-  /** 「⋯ 更多 → 管理顶栏入口…」的定位 token,变化即滚动到配置分组。 */
+  /** 「⋯ 更多 → 管理顶栏入口…」的一次性打开 token,消费后由回调清零。 */
   topbarFocus: number
+  onTopbarFocusConsumed: () => void
   /** 指定的目标屏幕当前不可用,设置页据此提示「已回退主屏」。 */
   dockFallback: boolean
   settings: SidebarSettings
@@ -4974,9 +5407,11 @@ function SidebarSettingsPanel({
   syncState: import('./types').SyncState
   onSyncChange: (patch: Partial<import('./types').SyncConfig>) => void
   /** 登录成功后切换到该账号的独立本地库(账号数据隔离)。 */
-  onSwitchProfile: (email: string) => Promise<number>
+  onSwitchProfile: (profileId: string) => Promise<number>
   onSyncNow: () => void
   onOpenRestore: () => void
+  /** 打开「桌面文件整理」页面。 */
+  onOpenFileDesk?: () => void
   /** 点击受限同步入口时的回调(功能名),由父组件弹 toast 提示开通会员。 */
   onLocked?: (feature: string) => void
   /** 保存结果提示(快捷键校验失败 / 注册失败等)。 */
@@ -5057,6 +5492,7 @@ function SidebarSettingsPanel({
         panelWidth={settings.panelWidth}
         onChange={onChange}
         focusToken={topbarFocus}
+        onFocusConsumed={onTopbarFocusConsumed}
       />
       <DockPositionSetting
         dockSide={settings.dockSide}
@@ -5140,6 +5576,7 @@ function SidebarSettingsPanel({
           checked={settings.hoverAutoExpand}
           onChange={(hoverAutoExpand) => onChange({ hoverAutoExpand })}
         />
+        <p className="settings-toggle-hint">{t('settings.hoverAutoExpandHint')}</p>
         <SliderSetting
           label={t('settings.handleHeight')}
           value={settings.handleHeight}
@@ -5161,12 +5598,28 @@ function SidebarSettingsPanel({
       </div>
 
       <div className="settings-group">
+        <div className="settings-group-title">{t('settings.group.fileDesk')}</div>
+        <ToggleSetting
+          label={t('settings.showFileDeskHandle')}
+          checked={settings.showFileDeskHandle}
+          onChange={(showFileDeskHandle) => onChange({ showFileDeskHandle })}
+        />
+        <p className="settings-toggle-hint">{t('settings.showFileDeskHandleHint')}</p>
+        {onOpenFileDesk && (
+          <button className="fd-main-entry" type="button" onClick={onOpenFileDesk}>
+            {t('settings.openFileDesk')} ↗
+          </button>
+        )}
+      </div>
+
+      <div className="settings-group">
         <div className="settings-group-title">{t('settings.group.task')}</div>
         <ToggleSetting
           label={t('settings.showCompleted')}
           checked={settings.showCompleted}
           onChange={(showCompleted) => onChange({ showCompleted })}
         />
+        <p className="settings-toggle-hint">{t('settings.showCompletedHint')}</p>
         <SliderSetting
           label={t('settings.rowHeight')}
           value={settings.taskRowHeight}
@@ -5309,13 +5762,15 @@ function SidebarSettingsPanel({
         <ShortcutField
           label={t('shortcut.openWindow')}
           value={settings.toggleWindowShortcut}
-          conflictFor={(draft) => toggleWindowShortcutConflict(draft, settings.toggleWindowShortcut)}
+          allowEmpty
+          conflictFor={(draft) => sidebarShortcutConflict(draft, settings, 'openWindow')}
           onCommit={(v) => void commitToggleWindowShortcut(v, onChange, onToast)}
         />
         <ShortcutField
           label={t('shortcut.newNote')}
           value={settings.noteShortcut}
-          conflictFor={(draft) => noteShortcutConflict(draft, settings.toggleWindowShortcut)}
+          allowEmpty
+          conflictFor={(draft) => sidebarShortcutConflict(draft, settings, 'note')}
           onCommit={(v) => void commitNoteShortcut(v, onChange, onToast)}
           locked={!fullAccess}
           onLocked={() => onLocked?.(t('feature.note'))}
@@ -5324,9 +5779,8 @@ function SidebarSettingsPanel({
         <ShortcutField
           label={t('shortcut.openClipboard')}
           value={settings.clipboardShortcut}
-          conflictFor={(draft) =>
-            clipboardShortcutConflict(draft, settings.toggleWindowShortcut, settings.noteShortcut)
-          }
+          allowEmpty
+          conflictFor={(draft) => sidebarShortcutConflict(draft, settings, 'clipboard')}
           onCommit={(v) => void commitClipboardShortcut(v, onChange, onToast)}
           locked={!fullAccess}
           onLocked={() => onLocked?.(t('feature.clipboard'))}
@@ -5336,24 +5790,16 @@ function SidebarSettingsPanel({
         <ShortcutField
           label={t('shortcut.openArchive')}
           value={settings.archiveShortcut}
-          conflictFor={(draft) =>
-            archiveShortcutConflict(draft, settings.toggleWindowShortcut, settings.noteShortcut, settings.clipboardShortcut)
-          }
+          allowEmpty
+          conflictFor={(draft) => sidebarShortcutConflict(draft, settings, 'archive')}
           onCommit={(v) => void commitArchiveShortcut(v, onChange, onToast)}
         />
         {/* ★2026-11-22 全局速记（随手记）：会员专属，默认 Ctrl+Shift+Y。 */}
         <ShortcutField
           label={t('shortcut.quickNote')}
           value={settings.quickNoteShortcut}
-          conflictFor={(draft) =>
-            quickNoteShortcutConflict(
-              draft,
-              settings.toggleWindowShortcut,
-              settings.noteShortcut,
-              settings.clipboardShortcut,
-              settings.archiveShortcut,
-            )
-          }
+          allowEmpty
+          conflictFor={(draft) => sidebarShortcutConflict(draft, settings, 'quickNote')}
           onCommit={(v) => void commitQuickNoteShortcut(v, onChange, onToast)}
           locked={!fullAccess}
           onLocked={() => onLocked?.(t('feature.quickNote'))}
@@ -5802,232 +6248,6 @@ function TaskNode({
   )
 }
 
-type DraftNode = { key: number; title: string; children: DraftNode[] }
-
-/** 底部弹窗:录入主任务 + 子任务 + 下级(最多三层) + 重复规则 */
-function AddTaskSheet({
-  dateLabel,
-  onClose,
-  onSubmit,
-  onLocked,
-}: {
-  dateLabel: string
-  onClose: () => void
-  onSubmit: (mainTitle: string, subs: DraftNode[], recurrence: Recurrence | null) => void
-  /** 点击受限入口时回调(功能名),由父组件弹 toast 提示开通会员。 */
-  onLocked?: (feature: string) => void
-}) {
-  const [mainTitle, setMainTitle] = useState('')
-  const [subs, setSubs] = useState<DraftNode[]>([])
-  const [recMode, setRecMode] = useState<'none' | 'daily' | 'weekly' | 'monthly'>('none')
-  const [weekday, setWeekday] = useState<number>(((new Date().getDay() + 6) % 7) + 1)
-  const [monthDay, setMonthDay] = useState<number>(1)
-  const [skipHolidays, setSkipHolidays] = useState(false)
-  const keyRef = useRef(1)
-  // 会员闸门:入口照常展示(不隐藏、不置灰),点击时才提示「子任务为会员功能」。
-  const { fullAccess } = useAccount()
-  const { t } = useI18n()
-
-  const addSub = () => {
-    if (!fullAccess) {
-      onLocked?.(t('feature.addSubtask'))
-      return
-    }
-    setSubs((list) => [...list, { key: (keyRef.current += 1), title: '', children: [] }])
-  }
-
-  const removeSub = (key: number) => setSubs((list) => list.filter((s) => s.key !== key))
-
-  const updateSub = (key: number, title: string) =>
-    setSubs((list) => list.map((s) => (s.key === key ? { ...s, title } : s)))
-
-  const addGrand = (parentKey: number) => {
-    if (!fullAccess) {
-      onLocked?.(t('task.addChild'))
-      return
-    }
-    setSubs((list) =>
-      list.map((s) =>
-        s.key === parentKey
-          ? {
-              ...s,
-              children: [...s.children, { key: (keyRef.current += 1), title: '', children: [] }],
-            }
-          : s,
-      ),
-    )
-  }
-
-  const updateGrand = (parentKey: number, gKey: number, title: string) =>
-    setSubs((list) =>
-      list.map((s) =>
-        s.key === parentKey
-          ? { ...s, children: s.children.map((g) => (g.key === gKey ? { ...g, title } : g)) }
-          : s,
-      ),
-    )
-
-  const removeGrand = (parentKey: number, gKey: number) =>
-    setSubs((list) =>
-      list.map((s) =>
-        s.key === parentKey ? { ...s, children: s.children.filter((g) => g.key !== gKey) } : s,
-      ),
-    )
-
-  const submit = () => {
-    if (!mainTitle.trim()) return
-    let recurrence: Recurrence | null = null
-    if (recMode === 'daily') recurrence = { freq: 'daily', skipHolidays }
-    else if (recMode === 'weekly') recurrence = { freq: 'weekly', weekdays: [weekday], skipHolidays }
-    else if (recMode === 'monthly') recurrence = { freq: 'monthly', monthDay, skipHolidays }
-    onSubmit(mainTitle, subs, recurrence)
-    onClose()
-  }
-
-  const { closing, requestClose } = useSheetClose(onClose)
-
-  return (
-    <div className={`sheet-backdrop ${closing ? 'is-closing' : ''}`} onClick={requestClose}>
-      <div
-        className={`sheet ${closing ? 'is-closing' : ''}`}
-        role="dialog"
-        aria-label={t('add.task')}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="sheet-grip" aria-hidden="true" />
-        <div className="sheet-title">{t('add.task')}</div>
-        <div className="sheet-subtitle">
-          {fullAccess
-            ? t('addSheet.subtitleFull', { date: dateLabel })
-            : t('addSheet.subtitleLimited', { date: dateLabel, count: FREE_DAILY_TASK_LIMIT })}
-        </div>
-        <input
-          className="sheet-main-input"
-          placeholder={t('addSheet.mainPlaceholder')}
-          value={mainTitle}
-          autoFocus
-          onChange={(e) => setMainTitle(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && submit()}
-        />
-        {subs.map((sub) => (
-          <div className="sheet-l2" key={sub.key}>
-            <div className="sheet-l2-row">
-              <input
-                placeholder={t('addSheet.subPlaceholder')}
-                value={sub.title}
-                onChange={(e) => updateSub(sub.key, e.target.value)}
-              />
-              <button
-                type="button"
-                className="sheet-remove"
-                aria-label={t('addSheet.removeSubAria')}
-                onClick={() => removeSub(sub.key)}
-              >
-                <X size={13} />
-              </button>
-            </div>
-            {sub.children.map((grand) => (
-              <div className="sheet-l3-row" key={grand.key}>
-                <input
-                  placeholder={t('addSheet.grandPlaceholder')}
-                  value={grand.title}
-                  onChange={(e) => updateGrand(sub.key, grand.key, e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="sheet-remove"
-                  aria-label={t('addSheet.removeGrandAria')}
-                  onClick={() => removeGrand(sub.key, grand.key)}
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            ))}
-            <button type="button" className="sheet-add-link" onClick={() => addGrand(sub.key)}>
-              {t('addSheet.addGrand')}
-            </button>
-          </div>
-        ))}
-        <button type="button" className="sheet-add-link sheet-add-main" onClick={addSub}>
-          {t('addSheet.addSub')}
-        </button>
-        <div className="sheet-section">{t('recur.label')}</div>
-        <div className="recur-row">
-          {(['none', 'daily', 'weekly', 'monthly'] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              className={`recur-chip ${recMode === m ? 'is-active' : ''}`}
-              onClick={() => setRecMode(m)}
-            >
-              {m === 'none'
-                ? t('recur.none')
-                : m === 'daily'
-                  ? t('recur.daily')
-                  : m === 'weekly'
-                    ? t('recur.weekly')
-                    : t('recur.monthly')}
-            </button>
-          ))}
-        </div>
-        {recMode === 'weekly' && (
-          <div className="recur-row">
-            {[1, 2, 3, 4, 5, 6, 7].map((wd) => (
-              <button
-                key={wd}
-                type="button"
-                className={`recur-chip ${weekday === wd ? 'is-active' : ''}`}
-                onClick={() => setWeekday(wd)}
-              >
-                {t(WEEKDAY_KEYS[(wd % 7)])}
-              </button>
-            ))}
-          </div>
-        )}
-        {recMode === 'monthly' && (
-          <div className="recur-row">
-            <span className="recur-hint">{t('recur.monthly')}</span>
-            <input
-              className="recur-day-input"
-              type="number"
-              min={1}
-              max={31}
-              value={monthDay}
-              onChange={(e) => {
-                const v = Math.min(31, Math.max(1, Number(e.target.value) || 1))
-                setMonthDay(v)
-              }}
-            />
-            <span className="recur-hint">{t('recur.daySuffix')}</span>
-          </div>
-        )}
-        {recMode !== 'none' && (
-          <label className="toggle-setting sheet-toggle recur-skip">
-            <span>
-              <strong>{t('recur.skipHolidays')}</strong>
-              <span className="recur-skip-hint">{t('recur.skipHolidaysHint')}</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={skipHolidays}
-              onChange={(e) => setSkipHolidays(e.target.checked)}
-            />
-            <em />
-          </label>
-        )}
-        <div className="sheet-actions">
-          <button type="button" onClick={requestClose}>
-            {t('common.cancel')}
-          </button>
-          <button type="button" className="is-primary" onClick={submit}>
-            {t('common.save')}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 /**
  * 弹层挂载点:挂进 .workspace 以继承主题变量(--* 变量都定义在 .workspace 上,
  * 挂 document.body 会全部失效→背景透明/颜色丢失);fixed 定位不受
@@ -6035,159 +6255,6 @@ function AddTaskSheet({
  */
 function popPortalHost(): HTMLElement {
   return document.querySelector('.workspace') ?? document.body
-}
-
-/**
- * 自绘月历弹层(处理日期用):替代原生 <input type="date"> 的 showPicker。
- * 原生日历由 WebView2 定位,输入框贴近窗口右缘时弹窗会被截断;自绘弹层用
- * fixed 定位并按可视区翻转/收拢,保证完整展示。
- */
-function SheetDatePicker({
-  value,
-  min,
-  onChange,
-  ariaLabel,
-}: {
-  /** YYYY-MM-DD 或 ''(未选)。 */
-  value: string
-  /** 早于该日期的格子禁用(可选)。 */
-  min?: string
-  onChange: (v: string) => void
-  ariaLabel: string
-}) {
-  const [open, setOpen] = useState(false)
-  /** 日历视图所显示的年月(与选中值解耦,翻页不改变选择)。 */
-  const [view, setView] = useState(() => {
-    const base = value ? parseDayKey(value) : new Date()
-    return { y: base.getFullYear(), m: base.getMonth() }
-  })
-  const [pos, setPos] = useState({ left: 0, top: 0 })
-  const btnRef = useRef<HTMLButtonElement>(null)
-  const popRef = useRef<HTMLDivElement>(null)
-
-  const keyOf = (d: Date) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-
-  const openPop = () => {
-    const base = value ? parseDayKey(value) : new Date()
-    setView({ y: base.getFullYear(), m: base.getMonth() })
-    const r = btnRef.current?.getBoundingClientRect()
-    if (r) {
-      const popW = 248
-      const popH = 296
-      // 右缘放不下则整体左移;下方放不下则翻转到输入框上方
-      const left = Math.max(8, Math.min(r.left, window.innerWidth - popW - 8))
-      const top = r.bottom + 6 + popH > window.innerHeight - 8 ? Math.max(8, r.top - popH - 6) : r.bottom + 6
-      setPos({ left, top })
-    }
-    setOpen(true)
-  }
-
-  // 点击弹层/输入框以外区域或按 Esc 关闭
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node
-      if (!popRef.current?.contains(t) && !btnRef.current?.contains(t)) setOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-
-  // 42 格月历(周日起始,与表头 WEEKDAY_SHORT_KEYS 日→六一致),前后用相邻月份补齐
-  const firstDow = new Date(view.y, view.m, 1).getDay() // 周日=0
-  const cells: Date[] = []
-  for (let i = 0; i < 42; i++) {
-    cells.push(new Date(view.y, view.m, 1 - firstDow + i))
-  }
-  const todayKey = keyOf(new Date())
-
-  return (
-    <>
-      <button
-        type="button"
-        ref={btnRef}
-        className="sheet-dpop-input"
-        onClick={openPop}
-        aria-label={ariaLabel}
-        data-open={open || undefined}
-      >
-        <span className={value ? undefined : 'is-placeholder'}>
-          {value ? value.replaceAll('-', '/') : t('datePick.placeholder')}
-        </span>
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <rect x="3" y="4.5" width="14" height="12.5" rx="2.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-          <path d="M3 8.4h14" stroke="currentColor" strokeWidth="1.6" />
-          <path d="M6.8 2.8v3M13.2 2.8v3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-        </svg>
-      </button>
-      {open &&
-        createPortal(
-          <div className="sheet-dpop" ref={popRef} style={{ left: pos.left, top: pos.top }} role="dialog" aria-label={t('datePick.placeholder')}>
-            <div className="sheet-dpop-head">
-              <button
-                type="button"
-                onClick={() => setView((v) => (v.m === 0 ? { y: v.y - 1, m: 11 } : { ...v, m: v.m - 1 }))}
-                aria-label={t('month.prevAria')}
-              >
-                ‹
-              </button>
-              <span className="sheet-dpop-title">
-                {t('date.monthYear', { year: view.y, month: view.m + 1 })}
-              </span>
-              <button
-                type="button"
-                onClick={() => setView((v) => (v.m === 11 ? { y: v.y + 1, m: 0 } : { ...v, m: v.m + 1 }))}
-                aria-label={t('month.nextAria')}
-              >
-                ›
-              </button>
-            </div>
-            <div className="sheet-dpop-grid">
-              {WEEKDAY_SHORT_KEYS.map((w) => (
-                <span key={w} className="sheet-dpop-wd">
-                  {t(w)}
-                </span>
-              ))}
-              {cells.map((d) => {
-                const k = keyOf(d)
-                const inMonth = d.getMonth() === view.m
-                const disabled = min ? k < min : false
-                return (
-                  <button
-                    key={k}
-                    type="button"
-                    disabled={disabled}
-                    className={[
-                      'sheet-dpop-day',
-                      inMonth ? '' : 'is-out',
-                      k === todayKey ? 'is-today' : '',
-                      k === value ? 'is-selected' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                    onClick={() => {
-                      onChange(k)
-                      setOpen(false)
-                    }}
-                  >
-                    {d.getDate()}
-                  </button>
-                )
-              })}
-            </div>
-          </div>,
-          popPortalHost(),
-        )}
-    </>
-  )
 }
 
 /**
@@ -6821,18 +6888,6 @@ function TaskSettingsSheet({
  * 底部弹窗的关闭动画:点背景/取消时先播 180ms 下滑动画再真正卸载。
  * 各 sheet 组件共用;`closing` 用于给 backdrop 和 sheet 附加 is-closing 类。
  */
-function useSheetClose(onClose: () => void) {
-  const [closing, setClosing] = useState(false)
-  const closingRef = useRef(false)
-  const requestClose = useCallback(() => {
-    if (closingRef.current) return
-    closingRef.current = true
-    setClosing(true)
-    window.setTimeout(onClose, 190)
-  }, [onClose])
-  return { closing, requestClose }
-}
-
 /** 联系客服底部弹窗:tab1 问题反馈 / tab2 需求提报 / tab3 加入反馈群(扫码加开发者微信)。
  *  由父组件条件渲染(关即卸载),与 AddTaskSheet 等弹窗同模式——
  *  不能做成 open 常驻组件:useSheetClose 的 closingRef 关闭后不复位,

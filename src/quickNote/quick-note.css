@@ -1,8 +1,9 @@
-/* 全局速记（随手记）独立录入窗。窗口本身透明，卡片是不透明纸面居中。 */
+/* 全局速记（随手记）独立录入窗。窗口本身透明，卡片是不透明纸面铺满窗口。
+   ★2026-11-25 窗口支持用户自定义拉伸，卡片 100vw/100vh 跟随，不再由正文
+   ResizeObserver 反向驱动窗口尺寸（避免「卡片→窗→卡片」反馈环）。 */
 .qn-root {
-  width: 460px;
-  /* ★2026-11-24 height 改 auto + min-height 保底：正文拉伸时卡片随内容生长，
-     窗口高度由前端 ResizeObserver 跟随 setSize（钳制上限，见 QuickNoteWindow）。 */
+  width: 100vw;
+  height: 100vh;
   min-height: 360px;
   box-sizing: border-box;
   padding: 18px 20px;
@@ -88,75 +89,64 @@
 }
 .qn-input:focus { border-color: #7aa7d9; }
 
-.qn-textarea {
-  /* ★2026-11-24 拉伸生效的关键：绝不能 flex:1（flex-basis 0% + grow/shrink 会
-     无视并回弹 resize 写入的高度）；改为固定默认高 + flex:none，用户拉伸的
-     inline height 才是唯一真源。min/max 限制合理区间，超出窗口部分被视口裁剪。 */
-  flex: none;
-  height: 160px;
-  width: 100%;
-  box-sizing: border-box;
+/* ★2026-11-25 复用会议纪要 RichTextEditor（工具行 + contentEditable）：
+   随窗口自由伸缩，编辑器占满剩余高度，滚动与列表样式沿用公用组件。 */
+.qn-root .rte-wrap {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 120px;
+}
+.qn-root .rte-toolbar {
+  border-color: #ddd7c8;
+  border-radius: 8px;
+  background: #faf8f2;
+}
+.qn-root .rte-btn:hover {
+  background: rgba(24, 95, 165, 0.1);
+}
+.qn-root .rte-editor {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 120px;
+  max-height: none;
+  resize: none;
   border: 1px solid #ddd7c8;
   border-radius: 8px;
   padding: 10px 11px;
   font-size: 13px;
-  line-height: 1.6;
+  font-family: inherit;
   color: #2c2c2a;
   background: #fff;
-  outline: none;
-  /* ★2026-11-25 纯文本多行（innerText 的 \n）在编辑态也按行显示，与卡片
-     white-space:pre-wrap 的展示一致（两窗同一份样式，行为一致）。 */
   white-space: pre-wrap;
-  /* ★2026-11-24 支持纵向自由拉伸（min/max 限制合理区间，窗口高度跟随、不无限拉高） */
-  resize: vertical;
-  min-height: 120px;
-  max-height: 340px;
-  /* ★2026-11-24 contentEditable 编辑器需要滚动（内容超高时） */
-  overflow-y: auto;
-  font-family: inherit;
 }
-.qn-textarea:focus { border-color: #7aa7d9; }
+.qn-root .rte-editor:focus { border-color: #7aa7d9; }
+.qn-root .rte-editor[data-empty='true']::before { color: #b9b29f; }
+/* 空白区域按住拖动窗口（data-tauri-drag-region 在标题栏） */
+.qn-head { cursor: move; }
 
-/* ★2026-11-24 富文本工具行（execCommand 按钮）+ 编辑器占位
-   （contentEditable 没有 ::placeholder，用 :empty + data-placeholder） */
-.qn-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.qn-toolbar .qn-fmt {
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 1px solid #e4dfd2;
-  border-radius: 6px;
-  background: #fff;
-  color: #5f5e5a;
-  cursor: pointer;
-  font: 600 12.5px/1 'Segoe UI', 'Microsoft YaHei', sans-serif;
-}
-.qn-toolbar .qn-fmt:hover {
-  border-color: #7aa7d9;
-  color: #185fa5;
-}
-.qn-toolbar .qn-color {
-  width: 26px;
-  height: 26px;
-  padding: 2px;
-  border: 1px solid #e4dfd2;
-  border-radius: 6px;
-  background: #fff;
-  cursor: pointer;
-}
-.qn-textarea:empty::before {
-  content: attr(data-placeholder);
-  color: #b9b29f;
+/* 右下角悬停显现的原生拉伸视觉提示（pointer-events:none，不拦系统边缘命中） */
+.qn-resize-grip {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  z-index: 20;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  background: linear-gradient(
+    135deg,
+    transparent 0%,
+    transparent 52%,
+    rgba(24, 95, 165, 0.55) 52%,
+    rgba(24, 95, 165, 0.55) 100%
+  );
+  border-bottom-right-radius: 14px;
 }
-/* 空白区域按住拖动窗口（data-tauri-drag-region 在根节点） */
-.qn-head {
-  cursor: move;
-}
+.qn-root:hover .qn-resize-grip { opacity: 1; }
 
 .qn-cats { display: flex; flex-direction: column; gap: 6px; }
 .qn-cats-label { font-size: 12px; color: #8a8578; }
@@ -222,7 +212,7 @@
 .qn-btn:active { transform: translateY(0) scale(.98); box-shadow: none; }
 .qn-btn-hang:hover { box-shadow: 0 5px 14px rgba(24, 95, 165, .22); }
 .qn-btn-archive:hover { box-shadow: 0 5px 14px rgba(0, 0, 0, .1); }
-.qn-input:focus, .qn-textarea:focus { box-shadow: 0 0 0 3px rgba(122, 167, 217, .16); }
+.qn-input:focus, .qn-root .rte-editor:focus { box-shadow: 0 0 0 3px rgba(122, 167, 217, .16); }
 
 @media (prefers-reduced-motion: reduce) {
   .qn-root.is-entering,
