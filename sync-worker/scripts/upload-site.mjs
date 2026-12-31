@@ -101,8 +101,8 @@ const FILES = [
     (n) => [`screenshots/${n}.png`, `screenshots/${n}.png`, 'assets'],
   ),
   ['Tacco-setup.exe', 'Tacco-setup.exe', 'exe'],
-  ['Tacco_0.4.90_aarch64.dmg', 'Tacco_0.4.90_aarch64.dmg', 'exe'],
-  ['Tacco_0.4.90_x64.dmg', 'Tacco_0.4.90_x64.dmg', 'exe'],
+  ['Tacco_1.0.0_aarch64.dmg', 'Tacco_1.0.0_aarch64.dmg', 'exe'],
+  ['Tacco_1.0.0_x64.dmg', 'Tacco_1.0.0_x64.dmg', 'exe'],
 ]
 
 const args = process.argv.slice(2)
