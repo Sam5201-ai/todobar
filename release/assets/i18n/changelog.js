@@ -11,6 +11,10 @@
     'changelog.head.h1': 'Tacco 版本更新记录',
     'changelog.head.lede': '这里记录 Tacco（贴边待办工具）每个版本带来的变化，方便你了解演进与判断是否需要更新。',
     'changelog.crumb.rest': '› 更新日志',
+    'changelog.v1_0_0.title': '最新',
+    'changelog.v1_0_0.li1': '新增录音会议纪要功能，支持一边录音一边记录会议内容，并可导出会议纪要；',
+    'changelog.v1_0_0.li2': '新增桌面文件整理功能，在待办设置页面中开启桌面入口，支持自动收纳电脑桌面文件（图片、文件、文件夹），保持桌面整洁干净，且支持搜索文件；',
+    'changelog.v1_0_0.li3': '快捷键设置优化，支持快捷键冲突提醒和允许快捷键为空；',
     'changelog.v0_4_90.title': '最新',
     'changelog.v0_4_90.li1': '支持自定义添加新的分组，自定义分组用于记录每年重复的事项,如保险缴费、会员到期。',
     'changelog.v0_4_89.title': '最新',
@@ -63,7 +67,7 @@
     'changelog.v0_4_x.li2': '桌面套件成型：截图钉屏与标注、剪贴板历史、桌面便利签、录音与转写。',
     'changelog.v0_4_x.li3': '持续打磨贴边唤出体验与多设备同步稳定性。',
     'changelog.cta.h2': '想体验最新版？',
-    'changelog.cta.p': '下载安装包覆盖安装，或从应用内检查更新即可升级到 v0.4.86。',
+    'changelog.cta.p': '下载安装包覆盖安装，或从应用内检查更新即可升级到 v1.0.0。',
     'changelog.cta.btn': '下载最新版 Tacco（Windows / macOS）',
     'changelog.foot.copyright': '© 2026 Tacco · 贴在屏幕边缘的桌面效率工具'
   });
@@ -73,6 +77,10 @@
     'changelog.head.h1': 'Tacco 版本更新記錄',
     'changelog.head.lede': '這裡記錄 Tacco（貼邊待辦工具）每個版本帶來的變化，方便你了解演進與判斷是否需要更新。',
     'changelog.crumb.rest': '› 更新日誌',
+    'changelog.v1_0_0.title': '最新',
+    'changelog.v1_0_0.li1': '新增錄音會議紀要功能，支援一邊錄音一邊記錄會議內容，並可匯出會議紀要；',
+    'changelog.v1_0_0.li2': '新增桌面檔案整理功能，在待辦設定頁面中開啟桌面入口，支援自動收納電腦桌面檔案（圖片、檔案、資料夾），保持桌面整潔乾淨，且支援搜尋檔案；',
+    'changelog.v1_0_0.li3': '快捷鍵設定最佳化，支援快捷鍵衝突提醒與允許快捷鍵為空；',
     'changelog.v0_4_90.title': '最新',
     'changelog.v0_4_90.li1': '支援自訂新增新的分組，自訂分組用於記錄每年重複的事項，如保險繳費、會員到期。',
     'changelog.v0_4_89.title': '最新',
@@ -125,7 +133,7 @@
     'changelog.v0_4_x.li2': '桌面套件成型：截圖釘屏與標註、剪貼簿歷史、桌面便利貼、錄音與轉寫。',
     'changelog.v0_4_x.li3': '持續打磨貼邊喚出體驗與多裝置同步穩定性。',
     'changelog.cta.h2': '想體驗最新版？',
-    'changelog.cta.p': '下載安裝包覆蓋安裝，或從應用內檢查更新即可升級到 v0.4.86。',
+    'changelog.cta.p': '下載安裝包覆蓋安裝，或從應用內檢查更新即可升級到 v1.0.0。',
     'changelog.cta.btn': '下載最新版 Tacco（Windows / macOS）',
     'changelog.foot.copyright': '© 2026 Tacco · 貼在螢幕邊緣的桌面效率工具'
   });
@@ -135,6 +143,10 @@
     'changelog.head.h1': 'Tacco Version History',
     'changelog.head.lede': "Here's what every Tacco (edge-docked to-do tool) version brings, so you can follow its evolution and decide whether to update.",
     'changelog.crumb.rest': '› Changelog',
+    'changelog.v1_0_0.title': 'Latest',
+    'changelog.v1_0_0.li1': 'Added meeting minutes for recordings: take notes while recording and export the meeting summary.',
+    'changelog.v1_0_0.li2': 'Added Desktop File Organizer: enable the desktop entry in Todo Settings to automatically tidy desktop files (images, documents, and folders) and search files.',
+    'changelog.v1_0_0.li3': 'Improved shortcut settings with conflict detection and support for empty shortcuts.',
     'changelog.v0_4_90.title': 'Latest',
     'changelog.v0_4_90.li1': 'Added custom groups on the Holidays page for recurring yearly items such as insurance payments and membership renewals.',
     'changelog.v0_4_89.title': 'Latest',
@@ -187,7 +199,7 @@
     'changelog.v0_4_x.li2': 'The desktop suite took shape: screenshot pinning & annotation, Clipboard History, desktop Sticky Notes, and recording & transcription.',
     'changelog.v0_4_x.li3': 'Continued polishing the edge-dock summoning experience and multi-device sync stability.',
     'changelog.cta.h2': 'Want to try the latest version?',
-    'changelog.cta.p': 'Download the installer to overwrite-install, or check for updates in the app to upgrade to v0.4.86.',
+    'changelog.cta.p': 'Download the installer to overwrite-install, or check for updates in the app to upgrade to v1.0.0.',
     'changelog.cta.btn': 'Download the latest Tacco (Windows / macOS)',
     'changelog.foot.copyright': '© 2026 Tacco · The desktop productivity tool that lives on the edge of your screen'
   });
@@ -197,6 +209,10 @@
     'changelog.head.h1': 'Tacco バージョン更新履歴',
     'changelog.head.lede': 'Tacco（画面の端に張り付くやることツール）の各バージョンの変更点を記録しています。進化を把握し、アップデートの要否を判断できます。',
     'changelog.crumb.rest': '› 更新履歴',
+    'changelog.v1_0_0.title': '最新',
+    'changelog.v1_0_0.li1': '録音と会議議事録機能を追加しました。録音しながら会議内容を記録でき、議事録をエクスポートできます。',
+    'changelog.v1_0_0.li2': 'デスクトップファイル整理機能を追加しました。ToDo 設定ページでデスクトップ入口を有効にすると、デスクトップ上のファイル（画像・書類・フォルダー）を自動で整理し、ファイル検索にも対応します。',
+    'changelog.v1_0_0.li3': 'ショートカット設定を最適化し、競合の通知とショートカットの空欄をサポートしました。',
     'changelog.v0_4_90.title': '最新',
     'changelog.v0_4_90.li1': '祝日ページにカスタムグループ機能を追加しました。保険料の支払いや会員更新など、毎年繰り返す事項を記録するための新しいグループを自由に追加できます。',
     'changelog.v0_4_89.title': '最新',
@@ -249,7 +265,7 @@
     'changelog.v0_4_x.li2': 'デスクトップスイートの成型：スクリーンショットのピン留めと注釈、クリップボード履歴、デスクトップ付箋、録音と文字起こし。',
     'changelog.v0_4_x.li3': '画面端からの呼び出し体験とマルチデバイス同期の安定性を継続的に改善。',
     'changelog.cta.h2': '最新版を試してみませんか？',
-    'changelog.cta.p': 'インストーラーをダウンロードして上書きインストールするか、アプリ内で更新を確認すれば v0.4.86 にアップグレードできます。',
+    'changelog.cta.p': 'インストーラーをダウンロードして上書きインストールするか、アプリ内で更新を確認すれば v1.0.0 にアップグレードできます。',
     'changelog.cta.btn': '最新版 Tacco をダウンロード（Windows / macOS）',
     'changelog.foot.copyright': '© 2026 Tacco · 画面の端に張り付くデスクトップ効率ツール'
   });
@@ -259,6 +275,10 @@
     'changelog.head.h1': 'Tacco 버전 업데이트 기록',
     'changelog.head.lede': 'Tacco(화면 가장자리에 붙는 할 일 도구)의 각 버전 변화를 기록했습니다. 발전 과정을 확인하고 업데이트 필요 여부를 판단해 보세요.',
     'changelog.crumb.rest': '› 업데이트 로그',
+    'changelog.v1_0_0.title': '최신',
+    'changelog.v1_0_0.li1': '녹음 회의록 기능을 추가했습니다. 녹음하면서 회의 내용을 기록하고 회의록을 내보낼 수 있습니다.',
+    'changelog.v1_0_0.li2': '바탕화면 파일 정리 기능을 추가했습니다. 할 일 설정 페이지에서 바탕화면 진입을 켜면 바탕화면 파일(이미지·문서·폴더)을 자동으로 정리하고 파일을 검색할 수 있습니다.',
+    'changelog.v1_0_0.li3': '단축키 설정을 개선해 단축키 충돌 알림과 빈 단축키를 지원합니다.',
     'changelog.v0_4_90.title': '최신',
     'changelog.v0_4_90.li1': '명절 페이지에 사용자 지정 그룹 기능을 추가했습니다. 보험료 납부, 멤버십 갱신 등 매년 반복되는 항목을 기록할 수 있는 새 그룹을 직접 만들 수 있습니다.',
     'changelog.v0_4_89.title': '최신',
@@ -311,7 +331,7 @@
     'changelog.v0_4_x.li2': '데스크톱 스위트 완성: 스크린샷 고정과 주석, 클립보드 기록, 바탕화면 메모, 녹음과 전사.',
     'changelog.v0_4_x.li3': '화면 가장자리 호출 경험과 멀티 디바이스 동기화 안정성을 지속적으로 다듬었습니다.',
     'changelog.cta.h2': '최신 버전을 사용해 보고 싶으신가요?',
-    'changelog.cta.p': '설치 파일을 내려받아 덮어쓰기 설치하거나, 앱 내에서 업데이트를 확인하면 v0.4.86로 업그레이드할 수 있습니다.',
+    'changelog.cta.p': '설치 파일을 내려받아 덮어쓰기 설치하거나, 앱 내에서 업데이트를 확인하면 v1.0.0로 업그레이드할 수 있습니다.',
     'changelog.cta.btn': '최신 버전 Tacco 다운로드(Windows / macOS)',
     'changelog.foot.copyright': '© 2026 Tacco · 화면 가장자리에 붙어 있는 데스크톱 생산성 도구'
   });

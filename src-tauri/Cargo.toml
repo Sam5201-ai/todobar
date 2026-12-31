@@ -1,6 +1,6 @@
 [package]
 name = "todobar"
-version = "0.4.91"
+version = "1.0.0"
 description = "Right-edge todo sidebar for macOS and Windows"
 authors = ["Leonxlnx"]
 license = "Apache-2.0"
